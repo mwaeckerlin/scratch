@@ -193,6 +193,7 @@ A push, a manual start, a start with `build=true` and a git tag release always b
 | Download | every literal address in `ADD` and in a `RUN` that calls `wget` or `curl`: an address below `/releases/latest`, the form of GitHub, by the release the redirect names; a git repository, `<address>.git#<reference>:<directory>` as `ADD` takes it, by the commit `git ls-remote` names for the reference, because the page of a repository on GitHub answers with another `ETag` on every request; any other address by the `ETag` or `Last-Modified` of a HEAD request |
 | Age | the published image is rebuilt once it is `rebuild-days` old |
 | Published image | an image that is not published yet, or was published without a record of its sources, is built |
+| Version | an image whose tag of the version in `package.json`, such as `nginx-nc33-v1.1.3`, is not published yet is built, so every commit with a new version is published, also where GitHub replaced its waiting start with `build=true` by a later start of the scheduled run |
 
 Packages that `apk`, `apt`, `npm`, `pip` or `composer` install are not compared one by one: the final images carry no package database, the `docker compose build` of the workflow writes no SBOM attestation, and the build stages that do carry the database are not reachable from the workflow. The build after `rebuild-days` covers them, and so it covers an address that a `RUN` assembles in shell code, which the check names in its output.
 

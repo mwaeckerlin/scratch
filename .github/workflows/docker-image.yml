@@ -36,8 +36,10 @@
 # published image was built: the digest of a parent image named in `FROM` or
 # `COPY --from`, a download named literally in `ADD` or in a `RUN` with wget or
 # curl, or when the published image is older than `rebuild-days`, which
-# covers the packages. Every build records its sources as labels in the
-# image, which the next check reads.
+# covers the packages, or when the tag of the version in package.json is not
+# published yet, so a new commit is built even where its start with
+# `build=true` was replaced by a later scheduled start. Every build records
+# its sources as labels in the image, which the next check reads.
 #
 # GitHub disables the scheduled workflows of a public repository after 60
 # days without activity. Each scheduled run therefore enables its calling
@@ -181,7 +183,7 @@ jobs:
               return base, result
 
           root = os.getcwd()
-          services, stage, publish, override = [], [], [], {}
+          services, stage, publish, override, versioned = [], [], [], {}, []
           for name, service in sorted(config.get('services', {}).items()):
               if 'build' not in service:
                   continue
@@ -204,6 +206,9 @@ jobs:
               if [image, staging] not in stage:
                   stage.append([image, staging])
                   publish.append({'source': staging, 'tags': [f'{repository}:{t}' for t in all_tags]})
+                  # the tag of the version of this commit: the check builds while it is missing
+                  if version:
+                      versioned.append(f'{repository}:{version if base == "latest" else f"{base}-{version}"}')
           if not stage:
               print('::error::the compose file builds no image of this repository')
               sys.exit(1)
@@ -220,6 +225,7 @@ jobs:
               output.write(f"services={' '.join(services)}\n")
               output.write(f"stage={json.dumps(stage)}\n")
               output.write(f"publish={json.dumps(publish)}\n")
+              output.write(f"versioned={json.dumps(versioned)}\n")
               output.write(f"compose-files={compose}:{override_file}\n")
       - name: keep the scheduled workflow enabled
         if: github.event_name == 'schedule'
@@ -243,6 +249,7 @@ jobs:
         env:
           SERVICES: ${{ steps.select.outputs.services }}
           PUBLISH: ${{ steps.select.outputs.publish }}
+          VERSIONED: ${{ steps.select.outputs.versioned }}
           EVENT: ${{ github.event_name }}
           ACTOR: ${{ github.actor }}
           # set by the job versions when it starts a version branch after a
@@ -474,6 +481,12 @@ jobs:
                       for source, value in current[kind].items():
                           if recorded.get(source) != value:
                               reasons.append(f'{source} changed since {published} was built: {recorded.get(source)} → {value}')
+              # a commit with a new version is built, also where the start with
+              # build=true after a push of the base branch was replaced by a
+              # later start of the scheduled run while it waited
+              for tag in json.loads(os.environ.get('VERSIONED') or '[]'):
+                  if manifest(tag) is None:
+                      reasons.append(f'{tag}, the version of this commit, is not published yet')
           for reason in reasons:
               print('build:', reason)
           if not reasons:

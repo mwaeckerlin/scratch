@@ -16,6 +16,8 @@
 # - a repository that builds nothing of its own fails the run
 # - a push of the base branch regenerates the version branches from the
 #   pushed commit and builds every branch that moved
+# - a start by the scheduled run builds while the tag of the version of the
+#   commit is not published, with unchanged sources
 # - the override it writes makes `docker compose push` of the selected
 #   services (the family's `npm run deploy`) use the architecture tags
 # It also checks that the caller of this repository uses the local workflow.
@@ -27,7 +29,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 python3 - <<'EOF'
-import json, os, subprocess, sys, tempfile, yaml
+import datetime, hashlib, json, os, subprocess, sys, tempfile, yaml
 
 workflow = yaml.safe_load(open('.github/workflows/docker-image.yml'))
 # PyYAML reads the key `on` as the boolean True
@@ -367,6 +369,70 @@ for name, answer, expected in (('keep_alive_enables_the_calling_workflow', 0, 0)
 # checkout has no Dockerfile there and the test fails before it starts.
 checkout = next(s for s in workflow['jobs']['build']['steps'] if s.get('uses', '').startswith('actions/checkout'))
 check_calls('build_checkout_includes_submodules', (checkout.get('with') or {}).get('submodules'), 'recursive')
+
+# A start by the scheduled run checks the sources, and the tag of the version
+# of the commit: the start with build=true that the job versions sends after a
+# push of the base branch is replaced by a later start of the scheduled run
+# while it waits, so without that tag a new commit would wait for a changed
+# parent or for `rebuild-days`. A stand-in for docker answers `compose config`,
+# the manifests and the labels of the published image, whose record of its
+# sources is the current one.
+decide = next(s for s in workflow['jobs']['check']['steps'] if s.get('id') == 'decide')
+check_calls('decide_gets_the_tag_of_the_version', decide['env'].get('VERSIONED'), '${{ steps.select.outputs.versioned }}')
+with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as project:
+    open(os.path.join(project, 'docker-compose.yml'), 'w').write(BRANCHES)
+    open(os.path.join(project, 'Dockerfile'), 'w').write('FROM mwaeckerlin/parent\n')
+    json.dump({'name': 'x', 'version': '1.1.3'}, open(os.path.join(project, 'package.json'), 'w'))
+    output = os.path.join(d, 'select-output')
+    subprocess.run([sys.executable, '-c', select], cwd=project, check=True, capture_output=True, text=True,
+                   env={**os.environ, 'GITHUB_OUTPUT': output, 'ARCH': 'amd64', 'RUNNER_TEMP': d, 'REF_NAME': 'new-33',
+                        'RELEASE': '', 'BUILD_DATE': '20261101', 'BRANCH_TAGS': json.dumps(
+                            [{'branch': 'new-([0-9]+)', 'suffix': '-nc\\1', 'aliases': ['-\\1'], 'version': 'v'}])})
+    selected = dict(l.split('=', 1) for l in open(output).read().splitlines())
+    check_calls('select_names_the_tag_of_the_version', json.loads(selected['versioned']), ['mwaeckerlin/x:nginx-nc33-v1.1.3'])
+    parent_raw = '{"parent": 1}'
+    record = {'org.mwaeckerlin.parents': json.dumps(
+                  {'mwaeckerlin/parent:latest': 'sha256:' + hashlib.sha256(parent_raw.encode()).hexdigest()},
+                  separators=(',', ':')),
+              'org.mwaeckerlin.downloads': '{}',
+              'org.mwaeckerlin.built': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    published = os.path.join(d, 'published')
+    open(os.path.join(d, 'docker'), 'w').write(f'''#!{sys.executable}
+import json, os, sys
+args = sys.argv[1:]
+if args[:2] == ['compose', 'config']:
+    print(json.dumps({{'services': {{'nginx': {{'build': {{'context': '.'}}, 'image': 'mwaeckerlin/x:nginx'}}}}}}))
+elif args[:3] == ['buildx', 'imagetools', 'inspect']:
+    reference = args[3]
+    if reference == 'mwaeckerlin/parent:latest':
+        sys.stdout.write({parent_raw!r})
+    elif reference not in open({published!r}).read().split():
+        sys.exit('ERROR: ' + reference + ': not found')
+    elif '--raw' in args:
+        print(json.dumps({{'manifests': []}}))
+    else:
+        print(json.dumps({{'created': '2026-11-01T00:00:00Z', 'config': {{'Labels': {record!r}}}}}))
+''')
+    os.chmod(os.path.join(d, 'docker'), 0o755)
+
+    def decided(tags):
+        open(published, 'w').write(' '.join(tags))
+        result = os.path.join(d, 'decide-output')
+        open(result, 'w').close()
+        run = subprocess.run([sys.executable, '-c', decide['run']], cwd=project, capture_output=True, text=True,
+                             env={**os.environ, 'PATH': d + ':' + os.environ['PATH'], 'GITHUB_OUTPUT': result,
+                                  'SERVICES': selected['services'], 'PUBLISH': selected['publish'],
+                                  'VERSIONED': selected['versioned'], 'EVENT': 'workflow_dispatch',
+                                  'ACTOR': 'github-actions[bot]', 'FORCE': '', 'REBUILD_DAYS': '7', 'NOW': ''})
+        found = dict(l.split('=', 1) for l in open(result).read().splitlines() if '=' in l)
+        return found.get('build'), run.returncode, run.stdout + run.stderr
+
+    build, code, out = decided(['mwaeckerlin/x:nginx-nc33', 'mwaeckerlin/x:nginx-nc33-v1.1.3'])
+    check_calls('scheduled_start_of_a_published_version_does_not_build', (build, code), ('false', 0))
+    build, code, out = decided(['mwaeckerlin/x:nginx-nc33'])
+    check_calls('scheduled_start_of_a_new_version_builds',
+                (build, code, 'mwaeckerlin/x:nginx-nc33-v1.1.3, the version of this commit, is not published yet' in out),
+                ('true', 0, True))
 
 print(f'\n==> Workflow contract results: {passed} passed, {failed} failed')
 sys.exit(1 if failed else 0)

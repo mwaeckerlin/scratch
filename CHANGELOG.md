@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-11-01 **1.1.18**
+    - A scheduled run builds an image whose tag of the version in `package.json`, such as `nginx-nc33-v1.1.3`, is not published yet, so every commit with a new version is published within the hour: GitHub replaced the waiting starts with `build=true` of `new-31` to `new-35`, which the job `versions` sent after a push of `new`, by the next start of the scheduled run, and that run compared only the sources and built nothing until a parent changed or the image was `rebuild-days` old
+
 - 2026-11-01 **1.1.17**
     - A rule of `branch-tags` may name `aliases`, further suffixes under which the same image of a branch is published, so the tags a branch published before its suffix changed keep receiving every rebuild
 
