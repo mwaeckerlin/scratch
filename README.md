@@ -155,6 +155,8 @@ A repository that deviates adds a `with:` block:
 
   The same file stands on every one of those branches, and the scheduled run of the default branch starts the others.
 
+  A rule may carry `"aliases"`, a list of further suffixes under which the same image is published, for the names a branch published before its suffix changed: branch `new-33` with `{"branch": "new-([0-9]+)", "suffix": "-nc\\1", "aliases": ["-\\1"]}` publishes `nginx-nc33` and `nginx-33`, each with the date and the version, from one build.
+
   A rule may carry `"version": "v"`, which puts `v` before the version: branch `2.x` with `{"branch": "([0-9]+)\\.x", "suffix": "-\\1", "version": "v"}` publishes `app-2-v2.1.0`. A rule with `tag` in place of `branch` names git tags of released versions: with `{"tag": "([0-9]+-v[0-9.]+)", "suffix": "-\\1"}`, the input `ref: 2-v2.0.5` builds that git tag and publishes `app-2-v2.0.5` and `app-2-v2.0.5-20261021`, without the version of `package.json`, because the git tag is the version. The scheduled run starts `docker.yml` of the default branch with `ref` for every git tag such a rule names, so the caller passes its own dispatch input `ref` on. A git tag older than the `deploy` script is pushed with `docker compose push` of its services.
 - `ref`: git tag to build in place of the branch that started the run; default: empty
 - `free-disk`: removes the preinstalled SDKs of the runner (.NET, Android, Haskell, the tool cache) and the preloaded Docker images before the build; measured on 2026-09-26, the runners have a 145GB root with 87GB (amd64) and 108GB (arm64) free, and the clean-up raises that to 114GB and 123GB; default: `false`

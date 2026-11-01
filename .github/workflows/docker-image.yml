@@ -19,6 +19,8 @@
 # rule whose `branch` matches the branch name (a Python regular expression,
 # matched in full) gives the suffix of every tag, e.g. branch `new-33` with
 # the rule `new-([0-9]+)` → `-\1` builds `nginx-33`, `nginx-33-20260926`, …
+# A rule may name `aliases`, further suffixes under which the same image is
+# published, such as the names of a branch before its suffix changed.
 #
 # Per architecture: `docker compose build`, `npm test`, the labels of the
 # sources, then `npm run deploy`
@@ -76,7 +78,7 @@ on:
         type: boolean
         default: false
       branch-tags:
-        description: 'JSON list of {"branch" or "tag": <regex>, "suffix": <template>, "version": <prefix>}; the first rule matching the branch, or the git tag of `ref`, appends its suffix to every tag and puts its optional prefix before the version'
+        description: 'JSON list of {"branch" or "tag": <regex>, "suffix": <template>, "version": <prefix>, "aliases": [<template>, ...]}; the first rule matching the branch, or the git tag of `ref`, appends its suffix to every tag and puts its optional prefix before the version; every alias publishes the same image once more with that suffix instead'
         type: string
         default: '[]'
       ref:
@@ -142,11 +144,15 @@ jobs:
           release = os.environ.get('RELEASE', '')
           kind = 'tag' if release else 'branch'
           suffix = prefix = ''
+          aliases = []
           for rule in json.loads(os.environ.get('BRANCH_TAGS') or '[]'):
               found = kind in rule and re.fullmatch(rule[kind], os.environ.get('REF_NAME', ''))
               if found:
                   suffix = found.expand(rule['suffix'])
                   prefix = rule.get('version', '')
+                  # further suffixes the same image is published under, such as
+                  # the names a branch published before its suffix changed
+                  aliases = [found.expand(alias) for alias in rule.get('aliases', [])]
                   break
           if release and not suffix:
               print(f'::error::no rule of branch-tags names the git tag {release}')
@@ -158,13 +164,20 @@ jobs:
           if version:
               version = prefix + version
 
-          def tags(tag):
-              """Every tag an image `repo:<tag>` is published under."""
-              base = tag + suffix if tag != 'latest' else (suffix.lstrip('-') or 'latest')
+          def named_tags(tag, end):
+              """The tags of image `repo:<tag>` with the suffix `end`."""
+              base = tag + end if tag != 'latest' else (end.lstrip('-') or 'latest')
               result = [base, date if base == 'latest' else f'{base}-{date}']
               if version:
                   named = version if base == 'latest' else f'{base}-{version}'
                   result += [named, f'{named}-{date}']
+              return base, result
+
+          def tags(tag):
+              """Every tag an image `repo:<tag>` is published under, its aliases included."""
+              base, result = named_tags(tag, suffix)
+              for alias in aliases:
+                  result += [t for t in named_tags(tag, alias)[1] if t not in result]
               return base, result
 
           root = os.getcwd()

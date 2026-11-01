@@ -113,6 +113,15 @@ check('version_branch_gets_its_suffix', BRANCHES, 'nginx', [
         'mwaeckerlin/x:nginx-33-1.1.2', 'mwaeckerlin/x:nginx-33-1.1.2-20260926']},
 ], pushed=['mwaeckerlin/x:nginx-33-amd64'], version='1.1.2', branch='new-33', rules=BRANCH_RULES)
 
+check('alias_publishes_the_same_image_under_a_second_suffix', BRANCHES, 'nginx', [
+    {'source': 'mwaeckerlin/x:nginx-nc33', 'tags': [
+        'mwaeckerlin/x:nginx-nc33', 'mwaeckerlin/x:nginx-nc33-20260926',
+        'mwaeckerlin/x:nginx-nc33-v1.1.2', 'mwaeckerlin/x:nginx-nc33-v1.1.2-20260926',
+        'mwaeckerlin/x:nginx-33', 'mwaeckerlin/x:nginx-33-20260926',
+        'mwaeckerlin/x:nginx-33-v1.1.2', 'mwaeckerlin/x:nginx-33-v1.1.2-20260926']},
+], pushed=['mwaeckerlin/x:nginx-nc33-amd64'], version='1.1.2', branch='new-33',
+    rules=[{'branch': 'new-([0-9]+)', 'suffix': '-nc\\1', 'aliases': ['-\\1'], 'version': 'v'}])
+
 check('main_version_branch_without_suffix', BRANCHES, 'nginx', [
     {'source': 'mwaeckerlin/x:nginx', 'tags': ['mwaeckerlin/x:nginx', 'mwaeckerlin/x:nginx-20260926']},
 ], branch='new', rules=BRANCH_RULES)

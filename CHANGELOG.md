@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-11-01 **1.1.17**
+    - A rule of `branch-tags` may name `aliases`, further suffixes under which the same image of a branch is published, so the tags a branch published before its suffix changed keep receiving every rebuild
+
 - 2026-10-27 **1.1.16**
     - A published base image keeps its ONBUILD instructions: since 1.1.13 the labels were added with a build of `FROM <image>`, which ran those instructions and left them out of the result, so `mwaeckerlin/ubuntu-base` lost the installation of `PACKAGES` for the images built on it and `mwaeckerlin/scratch`, `very-base`, `ubuntu-scratch` and `ubuntu-very-base` lost the build argument `lang`; the labels now come with a build of the Dockerfile from the cache of the tested build
 
