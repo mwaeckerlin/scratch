@@ -8,6 +8,8 @@ Docker image from scratch with some basic definitions:
 
 Image size: ca. 2.06kB (may change)
 
+All features are listed in [FEATURES.md](FEATURES.md), all tests in [TESTS.md](TESTS.md), the architecture of the image and of the publishing workflow in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Production Runtime Base
 
 This image is the **runtime base** of the mwaeckerlin image family: use it as the **final stage** of every multi-stage build. It contains no shell, no package manager and no tools at all, and it already switches to the unprivileged `${RUN_USER}`, so every derived image starts non-root and headless by default.
@@ -88,7 +90,7 @@ A repository that builds several versions from branches names its branches in `b
 
 Every step must succeed: a failed build, test or push stops the run, and the plain tag keeps the last version that passed on every architecture. A repository that builds nothing of its own fails the run with an error.
 
-Every image repository therefore carries the npm scripts `test` and `deploy`. `deploy` is `docker compose push`, or `docker compose push <service> …` with the own services where the compose file also starts foreign images; run on its own, it pushes the image of the machine it runs on.
+Every image repository therefore carries the npm scripts `test` and `deploy`. `deploy` is `docker compose push`, or `docker compose push <service> …` with the own services where the compose file also starts foreign images; run on its own, it pushes the image of the machine it runs on.
 
 ### The caller
 
@@ -116,6 +118,8 @@ jobs:
 ```
 
 `actions: write` lets the scheduled run enable the workflow `docker.yml` of the repository through the GitHub API (see [Keep-alive](#keep-alive)); without it the run leaves a warning and builds as before.
+
+The job `build` runs `npm ci` and the test of the repository, which execute third-party code. Whatever the caller grants, that job gets a token that only reads the repository, and its checkout leaves no token in `.git/config`, so no development dependency can push to the repository.
 
 Every repository uses the same hourly schedule. The scheduled run builds only when a source changed, so no repository needs a clock time after the images it is built on: a child sees a new parent image within the hour after the parent's run published it, and a chain of seven levels is through in about seven to eight hours.
 

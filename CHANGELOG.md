@@ -1,5 +1,9 @@
 # Changelog
 
+- 2026-11-30 **1.1.19**
+    - The architecture of the image and of the publishing workflow is documented, with diagrams
+    - The job `build`, which runs `npm ci` and the tests of the calling repository, gets a token that only reads the repository, and its checkout leaves no token in `.git/config`: a development dependency could push to the repository with the `contents: write` a caller grants for the job `versions`
+
 - 2026-11-01 **1.1.18**
     - A scheduled run builds an image whose tag of the version in `package.json`, such as `nginx-nc33-v1.1.3`, is not published yet, so every commit with a new version is published within the hour: GitHub replaced the waiting starts with `build=true` of `new-31` to `new-35`, which the job `versions` sent after a push of `new`, by the next start of the scheduled run, and that run compared only the sources and built nothing until a parent changed or the image was `rebuild-days` old
 

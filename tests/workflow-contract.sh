@@ -346,8 +346,18 @@ esac
 # false: a job asking for more ends every run of a read-only repository in
 # startup_failure. The rights come from the caller, which grants them only
 # where it needs them (a caller with `branch-tags` grants `actions: write`).
-check_calls('no_job_asks_for_its_own_rights',
-            [job for job, body in workflow['jobs'].items() if 'permissions' in body], [])
+# Lowering is the one exception: every caller grants `contents: read`, without
+# which its checkout fails, so a job may restrict itself to that.
+check_calls('no_job_asks_for_more_than_reading',
+            [job for job, body in workflow['jobs'].items()
+             if 'permissions' in body and body['permissions'] != {'contents': 'read'}], [])
+
+# The job `build` runs `npm ci` and the test, third-party code: its token reads
+# the repository and nothing else, and the checkout leaves no token behind in
+# .git/config that such code could push with (review of parlwin 1.10.0).
+check_calls('build_reads_the_repository_only', workflow['jobs']['build'].get('permissions'), {'contents': 'read'})
+build_checkout = next(s for s in workflow['jobs']['build']['steps'] if s.get('uses', '').startswith('actions/checkout'))
+check_calls('build_checkout_keeps_no_token', (build_checkout.get('with') or {}).get('persist-credentials'), False)
 
 # Every scheduled run enables the calling workflow through the API; a token
 # without `actions: write` leaves a warning and fails nothing.

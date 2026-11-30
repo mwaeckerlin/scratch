@@ -117,6 +117,10 @@ jobs:
           # addresses are fetched over HTTPS when no ssh-key is given
           submodules: recursive
           ref: ${{ inputs.ref }}
+          # the job `build` installs and runs the development dependencies;
+          # a token left in .git/config would let any of them push to the
+          # repository (found in the review of parlwin 1.10.0, 2026-11-04)
+          persist-credentials: false
       - &select
         name: select the images and tags of this repository
         id: select
@@ -500,6 +504,12 @@ jobs:
   build:
     needs: check
     if: needs.check.outputs.build == 'true'
+    # `npm ci` and the test run third-party code: this job reads the
+    # repository and nothing else, whatever the caller grants. A called
+    # workflow may lower a permission at start; only a raise ends a
+    # read-only repository in startup_failure (see the job `branches`).
+    permissions:
+      contents: read
     strategy:
       matrix:
         arch: ${{ fromJSON(inputs.architectures) }}
