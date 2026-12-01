@@ -15,16 +15,26 @@
 # - the record the check computes reaches the labels of the published image
 # - a lookup that fails for another reason than a missing image fails the run
 #
+# tests/check-stack.sh locks the checkout's project and verifies container
+# ownership before cleanup. Allocated registry and web ports avoid collisions;
+# the fixture image names use the registry's assigned port.
+#
 # Usage: tests/check-contract.sh
 
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
 
-export REGISTRY_PORT="${REGISTRY_PORT:-45591}" WEB_PORT="${WEB_PORT:-45592}"
-STACK=(docker compose -f tests/check/docker-compose.yml -p scratch-check)
-trap '"${STACK[@]}" down --volumes --remove-orphans > /dev/null 2>&1' EXIT
-"${STACK[@]}" up --detach --wait || exit 1
+source tests/check-stack.sh
+stack_use scratch-check
+COMPOSE=(docker compose -f tests/check/docker-compose.yml)
+stack_down || exit 1
+
+trap stack_cleanup_on_exit EXIT
+"${COMPOSE[@]}" up --detach --wait || exit 1
+# the registry listens on the host port docker chose, unless REGISTRY_PORT names one
+REGISTRY_PORT="${REGISTRY_PORT:-$(stack_port registry 5000)}" || exit 1
+export REGISTRY_PORT
 
 python3 - <<'EOF'
 import datetime, itertools, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, yaml
@@ -47,8 +57,9 @@ PROVE = 'prove that the pushed images carry the labels of their sources'
 ORDER = [s['name'] for s in jobs['build']['steps'] if s.get('name') in
          ('build', 'test', LABEL, 'deploy under the architecture tag', PROVE)]
 REGISTRY = f"localhost:{os.environ['REGISTRY_PORT']}"
-WEB = f"http://127.0.0.1:{os.environ['WEB_PORT']}"
-STACK = ['docker', 'compose', '-f', 'tests/check/docker-compose.yml', '-p', 'scratch-check']
+WEB = None  # the address of the web server, known once it is bound
+# the project of the stack comes from COMPOSE_PROJECT_NAME, set by tests/check-stack.sh
+STACK = ['docker', 'compose', '-f', 'tests/check/docker-compose.yml']
 PARENTS, DOWNLOADS = 'org.mwaeckerlin.parents', 'org.mwaeckerlin.downloads'
 
 passed = failed = 0
@@ -187,7 +198,9 @@ class Downloads(BaseHTTPRequestHandler):
         pass
 
 
-server = ThreadingHTTPServer(('127.0.0.1', int(os.environ['WEB_PORT'])), Downloads)
+# port 0: the system chooses a free port, WEB_PORT names one explicitly
+server = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('WEB_PORT') or 0)), Downloads)
+WEB = f'http://127.0.0.1:{server.server_port}'
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 wait_until_ready(f'http://{REGISTRY}/v2/')
@@ -241,7 +254,8 @@ RUN wget -O /usr/bin/tool {WEB}/o/r/releases/latest/download/tool \\
         open(selected, 'w').close()
         execute([sys.executable, '-c', SELECT], cwd=project,
                 env={**os.environ, 'GITHUB_OUTPUT': selected, 'ARCH': 'amd64', 'RUNNER_TEMP': temp,
-                     'REF_NAME': 'master', 'RELEASE': '', 'BRANCH_TAGS': '[]', 'BUILD_DATE': '20261022'})
+                     'REF_NAME': 'master', 'RELEASE': '', 'BRANCH_TAGS': '[]', 'BUILD_DATE': '20261022',
+                     'GITHUB_RUN_ID': '4711'})
         return outputs(selected)
 
     selection = select()

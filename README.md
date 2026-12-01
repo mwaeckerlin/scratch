@@ -10,7 +10,7 @@ An earlier build was recorded at approximately 2.06kB. Image size varies between
 
 Use this **runtime base** for the final stage of a multi-stage build. It sets `USER` to `${RUN_USER}`, so derived images inherit the unprivileged user `somebody`.
 
-Build the application in [mwaeckerlin/very-base](https://github.com/mwaeckerlin/very-base), [mwaeckerlin/build](https://github.com/mwaeckerlin/build) or [mwaeckerlin/nodejs-build](https://github.com/mwaeckerlin/nodejs-build). These images provide tools for build stages. Copy only the required runtime files into the final stage.
+Build the application in [mwaeckerlin/very-base](https://github.com/mwaeckerlin/very-base), [mwaeckerlin/build](https://github.com/mwaeckerlin/build) or [mwaeckerlin/nodejs-build](https://github.com/mwaeckerlin/nodejs-build). **These are build-only images and must never run in production.** Copy only the required runtime files into the final stage.
 
 For software built on Ubuntu, whose runtime artifacts need glibc, use [mwaeckerlin/ubuntu-scratch](https://github.com/mwaeckerlin/ubuntu-scratch) as the final stage instead: the same users with the same ids, the same variables, with the package commands of `apt`.
 
@@ -77,8 +77,8 @@ Every image repository of the family builds and publishes its images with the re
 2. does this on a native runner per architecture, `linux/amd64` on `ubuntu-24.04` and `linux/arm64` on `ubuntu-24.04-arm`, without emulation
 3. runs `npm ci` where a `package-lock.json` exists, then `npm test`
 4. labels the images it pushes with the sources they are built from (see [Source check](#source-check))
-5. runs `npm run deploy` with a compose override that gives each image an architecture tag, so it pushes `mwaeckerlin/x:latest-amd64` and `mwaeckerlin/x:latest-arm64`
-6. in the final job `deploy`, joins the architecture tags into every tag of the image, from which docker pulls the variant that fits the host
+5. runs `npm run deploy` with a compose override that names the architecture images `mwaeckerlin/x:latest-run<run-id>-amd64` and `mwaeckerlin/x:latest-run<run-id>-arm64`; each run has its own staging tags, so a cancelled run cannot overwrite the next run's images
+6. joins those images into the published tags after both architectures pass; Docker pulls the variant for the host, and the staging tags remain on Docker Hub
 
 #### Tags
 
@@ -111,7 +111,10 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-concurrency: docker-${{ github.ref_name }}
+# one run per branch at a time; a push cancels the running pipeline of an earlier commit of the same branch, never a run started by hand
+concurrency:
+  group: docker-${{ github.ref_name }}${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && format('-manual-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   docker:
@@ -121,6 +124,8 @@ jobs:
       contents: read
     secrets: inherit
 ```
+
+Pushes cancel an earlier running pipeline in the same branch group. Scheduled runs and builds dispatched by `github-actions[bot]` share that group and leave its running pipeline active. Each run started by a person through `workflow_dispatch` has a separate group containing its run ID, so a push cannot cancel it. GitHub keeps one running and one pending run per group; a new pending run replaces the previous pending run.
 
 `actions: write` lets the scheduled run enable the workflow `docker.yml` of the repository through the GitHub API (see [Keep-alive](#keep-alive)); without it the run leaves a warning and builds as before.
 
@@ -149,7 +154,9 @@ A repository that deviates adds a `with:` block:
       - cron: "17 * * * *"
     workflow_dispatch:
 
-  concurrency: docker-${{ github.ref_name }}
+  concurrency:
+    group: docker-${{ github.ref_name }}${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && format('-manual-{0}', github.run_id) || '' }}
+    cancel-in-progress: ${{ github.event_name == 'push' }}
 
   jobs:
     docker:
@@ -188,6 +195,7 @@ A repository that deviates adds a `with:` block:
         actions: write
         contents: write
       with:
+        build: ${{ inputs.build || false }}
         version-base: new
         version-branches: ./create-branches.sh
   ```
@@ -208,7 +216,7 @@ Packages that `apk`, `apt`, `npm`, `pip` or `composer` install are not compared 
 
 Each build records its sources as the image labels `org.mwaeckerlin.parents` and `org.mwaeckerlin.downloads`, JSON objects from parent to digest and from address to version. The workflow sets them after the test command: it builds the images once more from their own Dockerfile, with the labels in a compose file of its own, so every layer comes from the cache of the tested build and the ONBUILD instructions of a base image stay in it; so they arrive also where a test builds the images once more, with `npm run build` or through a compose file of its own such as `tests/e2e/docker-compose.yml`. The same step writes the time of the build as `org.mwaeckerlin.built`, because a build from the cache keeps the creation time of the layers it already held. After the push, the workflow reads every pushed image back from the registry and fails the run when it lacks these labels, which happens when a deploy script builds the images once more. The check reads the labels from the image configuration of the first platform of the published image, takes the age from `org.mwaeckerlin.built` and, on an image without it, from the creation time, and prints the label names it finds there. Annotations of the published index cannot carry them: `docker buildx imagetools create` joins images that `docker compose push` pushed in the Docker media types into a Docker manifest list, which has no annotations, and drops them without an error.
 
-The check uses `docker buildx imagetools inspect` for registry metadata and authenticates with `DOCKERHUB_TOKEN`. Docker Hub counts a manifest GET towards the pull rate limit; a HEAD request does not count ([pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/)). An authenticated Personal account has 200 pulls per six hours. Authenticated Pro, Team and Business accounts have no pull rate limit; fair use and the separate abuse rate limit still apply ([Docker Hub usage and limits](https://docs.docker.com/docker-hub/usage/)).
+The `check` job uses `docker buildx imagetools inspect` for registry metadata and authenticates with `DOCKERHUB_TOKEN`. It inspects each distinct parent once. Scheduled source checks also inspect each published image twice to read its manifest and first platform's configuration, then inspect each version tag once. Pushes and other unconditional builds inspect only the parents in this job. The later `build` and `deploy` jobs make additional inspections. These are command counts; the number of registry requests depends on Buildx and the manifest type. Docker Hub counts a manifest GET towards the pull rate limit; a HEAD request does not count ([pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/)). An authenticated Personal account has 200 pulls per six hours. Authenticated Pro, Team and Business accounts have no pull rate limit; fair use and the separate abuse rate limit still apply ([Docker Hub usage and limits](https://docs.docker.com/docker-hub/usage/)).
 
 #### Keep-alive
 

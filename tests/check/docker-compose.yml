@@ -1,11 +1,19 @@
-# The registry tests/check-contract.sh asks for digests and annotations.
+# The registry tests/check-contract.sh asks for digests and annotations. The
+# project name comes from tests/check-contract.sh (COMPOSE_PROJECT_NAME), one per
+# checkout. The machine queue attributes the container to the run that started
+# it, and the contract removes only a stack whose containers carry its owner.
 
 services:
 
   registry:
     image: registry:2
     user: "65534:65534"
+    labels:
+      claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+      scratch.check-owner: ${CHECK_OWNER:?run the stack through tests/check-contract.sh}
     tmpfs:
       - /var/lib/registry:mode=1777
     ports:
-      - "127.0.0.1:${REGISTRY_PORT:-45591}:5000"
+      # without REGISTRY_PORT the host port is chosen by docker, so no two
+      # checkouts and no other service ever collide on it
+      - "127.0.0.1:${REGISTRY_PORT:-}:5000"

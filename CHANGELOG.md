@@ -1,3 +1,10 @@
+- 2026-12-01 **1.1.21**
+    - The source-check contract uses a checkout-specific Compose project and verifies every container's owner before cleanup; a failed listing or a missing or foreign owner preserves the stack. A checkout lock prevents concurrent mutations.
+    - The contract allocates registry and web ports by default, retains explicit port overrides and reports failed cleanup through its exit status.
+    - Each workflow run stages its architecture images under its run ID, so a cancelled run cannot overwrite the images another run verifies and publishes. Retry attempts retain the same staging names.
+    - A push cancels an earlier pipeline in the same branch group; runs started by a person have their own group. Both caller examples use this configuration.
+    - The README retains the production restriction for build images and counts source-check inspection commands separately from registry pull usage.
+
 - 2026-12-01 **1.1.20**
     - Documentation separates runtime image usage, inherited variables and development of the shared publication workflow
 

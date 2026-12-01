@@ -119,7 +119,7 @@ deploy --> tags : all tags
 ### 6.2 Publishing Run
 
 1. A push, a manual start or a git tag release builds at once; a scheduled run first lets `check` compare the parent digests, the downloads and the age with the labels of the published image; `check` also starts the build while the tag of the version in `package.json` is not published.
-2. `build` runs on both runners, tests, and pushes `<tag>-amd64` and `<tag>-arm64`.
+2. `build` runs on both runners, tests, and pushes `<tag>-run<run-id>-amd64` and `<tag>-run<run-id>-arm64`. The same run ID is used across retry attempts, so a retry can reuse an architecture that already passed. A different run cannot replace these staging images.
 3. Only when every architecture is green, `deploy` writes `latest`, `YYYYMMDD`, `<version>` and `<version>-YYYYMMDD`.
 
 ## 7. Deployment View
@@ -140,8 +140,8 @@ node "CI service" [[#ci-service]] {
   node "runner deploy" as join
 }
 node "Image registry" [[#image-registry]] {
-  artifact "<tag>-amd64" as ta
-  artifact "<tag>-arm64" as tr
+  artifact "<tag>-run<run-id>-amd64" as ta
+  artifact "<tag>-run<run-id>-arm64" as tr
   artifact "latest, YYYYMMDD, version" as all
 }
 amd --> ta : push
@@ -207,7 +207,7 @@ The labels are written by a second build from the cache with a compose file of t
 | Term | Definition |
 | --- | --- |
 | <a id="final-stage"></a>Final stage | the last `FROM` of a multi-stage Dockerfile, the image that is published |
-| <a id="architecture-tag"></a>Architecture tag | `<tag>-amd64` or `<tag>-arm64`, pushed by one runner before the join |
+| <a id="architecture-tag"></a>Architecture tag | `<tag>-run<run-id>-amd64` or `<tag>-run<run-id>-arm64`, pushed by one runner before the join; retained after publication |
 
 ### 12.2 External Functions
 

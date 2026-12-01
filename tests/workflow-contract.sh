@@ -20,7 +20,9 @@
 #   commit is not published, with unchanged sources
 # - the override it writes makes `docker compose push` of the selected
 #   services (the family's `npm run deploy`) use the architecture tags
-# It also checks that the caller of this repository uses the local workflow.
+# It also checks that the caller of this repository uses the local workflow,
+# and that this caller and the caller templates of the README cancel the running
+# run of their branch on a push (concurrency with cancel-in-progress).
 #
 # Usage: tests/workflow-contract.sh
 
@@ -39,7 +41,26 @@ select = next(s for s in workflow['jobs']['build']['steps'] if s.get('id') == 's
 caller = yaml.safe_load(open('.github/workflows/docker.yml'))
 assert caller['jobs']['docker']['uses'] == './.github/workflows/docker-image.yml', 'scratch must call its own workflow'
 
+# A push cancels the running run of its branch; hourly runs and runs started
+# by hand leave running workflows active. A run that a person starts by hand has a group of
+# its own, so no push cancels it (the hourly check dispatches builds as
+# github-actions[bot], which stay in the group of the branch). The caller of
+# this repository and both caller templates of the README carry exactly this block.
+CANCEL = "${{ github.event_name == 'push' }}"
+GROUP = ("docker-${{ github.ref_name }}${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]'"
+         " && format('-manual-{0}', github.run_id) || '' }}")
+group = caller['concurrency']
+assert isinstance(group, dict) and group.get('group') == GROUP and group.get('cancel-in-progress') == CANCEL, \
+    f"docker.yml needs concurrency group {GROUP} with cancel-in-progress: {CANCEL}, found {group!r}"
+readme = open('README.md').read()
+templates = [b for b in readme.split('```yaml')[1:] if 'concurrency' in b.split('```')[0]]
+assert len(templates) == 2, f'README shows {len(templates)} caller templates with concurrency, expected 2'
+for block in templates:
+    template = yaml.safe_load(block.split('```')[0])
+    assert template['concurrency'] == group, f"README caller template has {template['concurrency']!r}, docker.yml has {group!r}"
+
 passed = failed = 0
+RUN_ID = '4711'
 
 
 def check(name, compose, services, publish, pushed=None, gitmodules=None, version=None, branch='master', rules=None,
@@ -60,18 +81,23 @@ def check(name, compose, services, publish, pushed=None, gitmodules=None, versio
         output = os.path.join(d, 'github-output')
         env = {**os.environ, 'GITHUB_OUTPUT': output, 'ARCH': 'amd64', 'RUNNER_TEMP': d,
                'REF_NAME': release or branch, 'RELEASE': release, 'BRANCH_TAGS': json.dumps(rules or []),
-               'BUILD_DATE': '20260926'}
+               'BUILD_DATE': '20260926', 'GITHUB_RUN_ID': RUN_ID}
         run = subprocess.run([sys.executable, '-c', select], cwd=d, capture_output=True, text=True, env=env)
         if run.returncode:
             got = None
         else:
             out = dict(l.split('=', 1) for l in open(output).read().splitlines())
-            got = {'services': out['services'], 'publish': json.loads(out['publish'])}
+            # the table below names the tags without the part that makes them
+            # unique per run; staging_tag_carries_the_run_id checks that part
+            publish_got = json.loads(out['publish'])
+            for entry in publish_got:
+                entry['source'] = entry['source'].replace(f'-run{RUN_ID}', '')
+            got = {'services': out['services'], 'publish': publish_got}
             if pushed is not None:
                 resolved = subprocess.run(['docker', 'compose', 'config', '--images', *out['services'].split()], cwd=d,
                                           capture_output=True, text=True,
                                           env={**env, 'COMPOSE_FILE': out['compose-files'], 'COMPOSE_PATH_SEPARATOR': ':'})
-                got['pushed'] = sorted(set(resolved.stdout.split()))
+                got['pushed'] = sorted(set(i.replace(f'-run{RUN_ID}', '') for i in resolved.stdout.split()))
     expected = None if publish is None else {'services': services, 'publish': publish}
     if expected is not None and pushed is not None:
         expected['pushed'] = pushed
@@ -237,6 +263,32 @@ check_calls('deploy_step_joins_into_every_tag', shell_step('deploy', 'join the a
     'mwaeckerlin/x:latest-amd64 mwaeckerlin/x:latest-arm64',
 ])
 
+# The architecture images are pushed under a staging tag, and the run joins them
+# into the published tags afterwards. A run that a push cancelled can still push
+# its staging tag while the next run reads it back, so every run stages under a
+# tag of its own, named with its run id: the step that selects the images, the
+# push of the architecture images, the read back and the join all take the name
+# from that one selection.
+def staged(run_id):
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, 'docker-compose.yml'), 'w').write('services:\n  plain: {build: ., image: mwaeckerlin/x}\n')
+        output = os.path.join(d, 'github-output')
+        env = {**os.environ, 'GITHUB_OUTPUT': output, 'ARCH': 'amd64', 'RUNNER_TEMP': d, 'REF_NAME': 'master',
+               'RELEASE': '', 'BRANCH_TAGS': '[]', 'BUILD_DATE': '20260926', 'GITHUB_RUN_ID': run_id}
+        subprocess.run([sys.executable, '-c', select], cwd=d, check=True, capture_output=True, text=True, env=env)
+        out = dict(l.split('=', 1) for l in open(output).read().splitlines())
+        resolved = subprocess.run(['docker', 'compose', 'config', '--images', 'plain'], cwd=d, capture_output=True, text=True,
+                                  env={**env, 'COMPOSE_FILE': out['compose-files'], 'COMPOSE_PATH_SEPARATOR': ':'})
+        return json.loads(out['stage']), json.loads(out['publish'])[0]['source'], resolved.stdout.split()
+
+
+check_calls('staging_tag_carries_the_run_id', (staged('4711'), staged('4712')), (
+    ([['mwaeckerlin/x:latest', 'mwaeckerlin/x:latest-run4711']], 'mwaeckerlin/x:latest-run4711',
+     ['mwaeckerlin/x:latest-run4711-amd64']),
+    ([['mwaeckerlin/x:latest', 'mwaeckerlin/x:latest-run4712']], 'mwaeckerlin/x:latest-run4712',
+     ['mwaeckerlin/x:latest-run4712-amd64']),
+))
+
 keep_step = next(s for s in workflow['jobs']['deploy']['steps'] if s.get('name', '').startswith('keep the image'))
 KEEP_PUBLISH = json.dumps([
     {'source': 'mwaeckerlin/x:latest', 'tags': ['mwaeckerlin/x:latest', 'mwaeckerlin/x:20261021']},
@@ -396,7 +448,7 @@ with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as projec
     output = os.path.join(d, 'select-output')
     subprocess.run([sys.executable, '-c', select], cwd=project, check=True, capture_output=True, text=True,
                    env={**os.environ, 'GITHUB_OUTPUT': output, 'ARCH': 'amd64', 'RUNNER_TEMP': d, 'REF_NAME': 'new-33',
-                        'RELEASE': '', 'BUILD_DATE': '20261101', 'BRANCH_TAGS': json.dumps(
+                        'GITHUB_RUN_ID': RUN_ID, 'RELEASE': '', 'BUILD_DATE': '20261101', 'BRANCH_TAGS': json.dumps(
                             [{'branch': 'new-([0-9]+)', 'suffix': '-nc\\1', 'aliases': ['-\\1'], 'version': 'v'}])})
     selected = dict(l.split('=', 1) for l in open(output).read().splitlines())
     check_calls('select_names_the_tag_of_the_version', json.loads(selected['versioned']), ['mwaeckerlin/x:nginx-nc33-v1.1.3'])

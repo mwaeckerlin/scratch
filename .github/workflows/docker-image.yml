@@ -24,11 +24,13 @@
 #
 # Per architecture: `docker compose build`, `npm test`, the labels of the
 # sources, then `npm run deploy`
-# with a compose override that names every image with an architecture tag
-# (`latest-amd64`, `nginx-33-arm64`). Only when every architecture is green,
-# the deploy job joins them into all tags of the image, from which docker
-# pulls the variant that fits the host. Any failure stops the run before a
-# published tag changes.
+# with a compose override that names every image with an architecture tag of
+# this run (`latest-run4711-amd64`, `nginx-33-run4711-arm64`, 4711 being the
+# run id, so that no other run replaces the image between the push and the
+# join). Only when every architecture is green, the deploy job joins them into
+# all tags of the image, from which docker pulls the variant that fits the
+# host. The tags of a run stay on Docker Hub. Any failure stops the run before
+# a published tag changes.
 #
 # A push, a manual start and a git tag release always build. A scheduled run,
 # and a run the scheduled run starts on a version branch, first runs the job
@@ -204,7 +206,12 @@ jobs:
                   image += ':latest'
               repository, tag = image.rsplit(':', 1)
               base, all_tags = tags(tag)
-              staging = f'{repository}:{base}'
+              # every run stages under a tag of its own: a run that a push
+              # cancelled can still push its staging tag, and would replace the
+              # image of the next run, which reads it back and joins it (the
+              # run id, never the attempt: a rerun of the failed jobs only
+              # joins the images of the attempts that succeeded before)
+              staging = f"{repository}:{base}-run{os.environ['GITHUB_RUN_ID']}"
               services.append(name)
               override[name] = {'image': f"{staging}-{os.environ['ARCH']}"}
               if [image, staging] not in stage:
