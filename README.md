@@ -78,7 +78,7 @@ Every image repository of the family builds and publishes its images with the re
 3. runs `npm ci` where a `package-lock.json` exists, then `npm test`
 4. labels the images it pushes with the sources they are built from (see [Source check](#source-check))
 5. runs `npm run deploy` with a compose override that names the architecture images `mwaeckerlin/x:latest-run<run-id>-amd64` and `mwaeckerlin/x:latest-run<run-id>-arm64`; each run has its own staging tags, so a cancelled run cannot overwrite the next run's images
-6. joins those images into the published tags after both architectures pass; Docker pulls the variant for the host, and the staging tags remain on Docker Hub
+6. joins those images into the published tags after every requested architecture passes; Docker pulls the variant for the host, and the staging tags remain on Docker Hub
 
 #### Tags
 
@@ -111,7 +111,8 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-# one run per branch at a time; a push cancels the running pipeline of an earlier commit of the same branch, never a run started by hand
+# Branch runs share a group; each run started by a person has its own group.
+# A push cancels an earlier running pipeline in its branch group.
 concurrency:
   group: docker-${{ github.ref_name }}${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && format('-manual-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
@@ -195,7 +196,6 @@ A repository that deviates adds a `with:` block:
         actions: write
         contents: write
       with:
-        build: ${{ inputs.build || false }}
         version-base: new
         version-branches: ./create-branches.sh
   ```

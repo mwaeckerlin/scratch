@@ -13,7 +13,8 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-# one run per branch at a time; a push cancels the running pipeline of an earlier commit of the same branch, never a run started by hand
+# Branch runs share a group; each run started by a person has its own group.
+# A push cancels an earlier running pipeline in its branch group.
 concurrency:
   group: docker-${{ github.ref_name }}${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && format('-manual-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}

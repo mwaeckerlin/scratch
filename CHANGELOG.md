@@ -1,3 +1,7 @@
+- 2026-12-01 **1.1.22**
+    - The version-branch caller example declares `build` only as a dispatch input; the shared workflow reads that input directly. It accepts no `with.build` argument.
+    - Publication wording covers every requested architecture, and caller comments distinguish branch groups from runs started by a person.
+
 - 2026-12-01 **1.1.21**
     - The source-check contract uses a checkout-specific Compose project and verifies every container's owner before cleanup; a failed listing or a missing or foreign owner preserves the stack. A checkout lock prevents concurrent mutations.
     - The contract allocates registry and web ports by default, retains explicit port overrides and reports failed cleanup through its exit status.

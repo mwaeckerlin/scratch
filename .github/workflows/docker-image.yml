@@ -29,8 +29,8 @@
 # run id, so that no other run replaces the image between the push and the
 # join). Only when every architecture is green, the deploy job joins them into
 # all tags of the image, from which docker pulls the variant that fits the
-# host. The tags of a run stay on Docker Hub. Any failure stops the run before
-# a published tag changes.
+# host. The tags of a run stay on Docker Hub. A failed architecture job prevents
+# the final publication.
 #
 # A push, a manual start and a git tag release always build. A scheduled run,
 # and a run the scheduled run starts on a version branch, first runs the job
