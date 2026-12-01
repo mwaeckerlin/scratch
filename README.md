@@ -1,32 +1,28 @@
-# Docker Scratch Image with Definitions and Non Root User
+# Shell-free runtime base
 
-Docker image from scratch with some basic definitions:
- - a non root user to run your services
- - a non root user to build your services
- - some variables to be used
- - a nice command line prompt
+**Start production images with an unprivileged user and add only their runtime files.**
 
-Image size: ca. 2.06kB (may change)
+`mwaeckerlin/scratch` provides the users, groups, home directories and environment variables shared by the mwaeckerlin image family. It starts from Docker's empty `scratch` image and contains no shell, package manager or application tools. A derived image supplies its executable and every library it needs.
 
-All features are listed in [FEATURES.md](FEATURES.md), all tests in [TESTS.md](TESTS.md), the architecture of the image and of the publishing workflow in [ARCHITECTURE.md](ARCHITECTURE.md).
+An earlier build was recorded at approximately 2.06kB. Image size varies between builds and architectures.
 
-## Production Runtime Base
+## Image authors
 
-This image is the **runtime base** of the mwaeckerlin image family: use it as the **final stage** of every multi-stage build. It contains no shell, no package manager and no tools at all, and it already switches to the unprivileged `${RUN_USER}`, so every derived image starts non-root and headless by default.
+Use this **runtime base** for the final stage of a multi-stage build. It sets `USER` to `${RUN_USER}`, so derived images inherit the unprivileged user `somebody`.
 
-Do the actual building in a build image such as [mwaeckerlin/very-base](https://github.com/mwaeckerlin/very-base), [mwaeckerlin/build](https://github.com/mwaeckerlin/build) or [mwaeckerlin/nodejs-build](https://github.com/mwaeckerlin/nodejs-build) — those are **build-only** images and must never run in production — then copy only the required runtime artifacts into the final stage based on this image.
+Build the application in [mwaeckerlin/very-base](https://github.com/mwaeckerlin/very-base), [mwaeckerlin/build](https://github.com/mwaeckerlin/build) or [mwaeckerlin/nodejs-build](https://github.com/mwaeckerlin/nodejs-build). These images provide tools for build stages. Copy only the required runtime files into the final stage.
 
 For software built on Ubuntu, whose runtime artifacts need glibc, use [mwaeckerlin/ubuntu-scratch](https://github.com/mwaeckerlin/ubuntu-scratch) as the final stage instead: the same users with the same ids, the same variables, with the package commands of `apt`.
 
-## Compile Time Arguments
+### Build arguments
 
 - `lang` to set language, defaults to `en_US.UTF-8`
 
-## Environment Arguments
+### Environment variables
 
-The environment variables are intended to be used in derived images. They are not intended to be changed. Just use them instead of hard coding in your images.
+Derived images reference these variables to share the family's users and package commands. Keep their names and values consistent with the base image.
 
-### User Variables
+#### Runtime user
 
 Use these variables for user name, group and home:
 
@@ -39,7 +35,7 @@ If you need to share data on volumes between containers, and if you therefore mu
   - `SHARED_GROUP_NAME`: set to `shared-access`
   - `SHARED_GROUP_ID`: set to `500`
 
-### Build Variables
+#### Build helpers
 
 Use these variables in `RUN` commands in your docker file. E.g. install package `gcc` (the GNU Compiler Collection) using: `RUN $PKG_INSTALL gcc`, or give the run user access to path `/target`: `RUN $ALLOW_USER /target`
 
@@ -62,9 +58,18 @@ Use these variables for user name, group and home at build time, use `$RUN_USER`
 Internally used system variables:
 
   - `LANG`: set to build argument `${lang}`, normally set to `en_US.UTF-8`
-  - `PS1`: set to a nice console prompt
+  - `PS1`: coloured shell prompt containing the user, container name, host and working directory; used by build images that add a shell
 
-## Publishing on Docker Hub
+## Development
+
+```sh
+npm run build
+npm test
+```
+
+[FEATURES.md](FEATURES.md) lists the supported behaviour, [TESTS.md](TESTS.md) maps it to tests, and [ARCHITECTURE.md](ARCHITECTURE.md) describes the image and publication workflow. `npm run build:doc` renders the architecture diagrams with PlantUML.
+
+### Publishing on Docker Hub
 
 Every image repository of the family builds and publishes its images with the reusable GitHub Actions workflow [`.github/workflows/docker-image.yml`](.github/workflows/docker-image.yml) of this repository. On every push to the default branch, on a manual start, and in an hourly scheduled run when a source of the images changed (see [Source check](#source-check)), it:
 
@@ -75,7 +80,7 @@ Every image repository of the family builds and publishes its images with the re
 5. runs `npm run deploy` with a compose override that gives each image an architecture tag, so it pushes `mwaeckerlin/x:latest-amd64` and `mwaeckerlin/x:latest-arm64`
 6. in the final job `deploy`, joins the architecture tags into every tag of the image, from which docker pulls the variant that fits the host
 
-### Tags
+#### Tags
 
 Every image is published under its tag, the date of the build (UTC) and, where `package.json` carries a version, the version with and without the date, so a rebuild of the same version stays addressable:
 
@@ -92,7 +97,7 @@ Every step must succeed: a failed build, test or push stops the run, and the pla
 
 Every image repository therefore carries the npm scripts `test` and `deploy`. `deploy` is `docker compose push`, or `docker compose push <service> …` with the own services where the compose file also starts foreign images; run on its own, it pushes the image of the machine it runs on.
 
-### The caller
+#### Caller configuration
 
 Each repository carries this file as `.github/workflows/docker.yml`:
 
@@ -187,7 +192,7 @@ A repository that deviates adds a `with:` block:
         version-branches: ./create-branches.sh
   ```
 
-### Source check
+#### Source check
 
 A push, a manual start, a start with `build=true` and a git tag release always build. A scheduled run, and a run the scheduled run starts on a version branch or for a git tag, first runs the job `check`, which compares the sources of the images with what the published images were built from, prints every difference, and starts the build only where one exists:
 
@@ -203,17 +208,17 @@ Packages that `apk`, `apt`, `npm`, `pip` or `composer` install are not compared 
 
 Each build records its sources as the image labels `org.mwaeckerlin.parents` and `org.mwaeckerlin.downloads`, JSON objects from parent to digest and from address to version. The workflow sets them after the test command: it builds the images once more from their own Dockerfile, with the labels in a compose file of its own, so every layer comes from the cache of the tested build and the ONBUILD instructions of a base image stay in it; so they arrive also where a test builds the images once more, with `npm run build` or through a compose file of its own such as `tests/e2e/docker-compose.yml`. The same step writes the time of the build as `org.mwaeckerlin.built`, because a build from the cache keeps the creation time of the layers it already held. After the push, the workflow reads every pushed image back from the registry and fails the run when it lacks these labels, which happens when a deploy script builds the images once more. The check reads the labels from the image configuration of the first platform of the published image, takes the age from `org.mwaeckerlin.built` and, on an image without it, from the creation time, and prints the label names it finds there. Annotations of the published index cannot carry them: `docker buildx imagetools create` joins images that `docker compose push` pushed in the Docker media types into a Docker manifest list, which has no annotations, and drops them without an error.
 
-Every registry request of the check goes through `docker buildx imagetools inspect`, logged in with `DOCKERHUB_TOKEN`. Docker Hub counts a GET of a manifest as a pull and a HEAD as none ([Docker Hub pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/)). `imagetools inspect` resolves the tag with a HEAD and then fetches the manifest with a GET, so each parent image costs one pull, and each published image at most three: the manifest list, then the manifest and the configuration of one platform. A Docker Hub Personal account has 200 pulls per six hours, the paid accounts have no limit ([Docker Hub usage and limits](https://docs.docker.com/docker-hub/usage/)).
+The check uses `docker buildx imagetools inspect` for registry metadata and authenticates with `DOCKERHUB_TOKEN`. Docker Hub counts a manifest GET towards the pull rate limit; a HEAD request does not count ([pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/)). An authenticated Personal account has 200 pulls per six hours. Authenticated Pro, Team and Business accounts have no pull rate limit; fair use and the separate abuse rate limit still apply ([Docker Hub usage and limits](https://docs.docker.com/docker-hub/usage/)).
 
-### Keep-alive
+#### Keep-alive
 
-GitHub disables the scheduled workflows of a public repository after 60 days without activity in it ([Disabling and enabling a workflow](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/disabling-and-enabling-a-workflow)). A push counts as activity. Each scheduled run therefore enables its own calling workflow with `gh api -X PUT repos/<owner>/<repository>/actions/workflows/docker.yml/enable`, which needs the `actions: write` the caller grants. Whether this call resets the 60 days, GitHub does not document. A workflow that was disabled anyway is enabled again with `gh workflow enable docker.yml --repo <owner>/<repository>`.
+GitHub disables the scheduled workflows of a public repository after 60 days without repository activity ([Disabling and enabling a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)). A push counts as activity. Each scheduled run enables its own calling workflow with `gh api -X PUT repos/<owner>/<repository>/actions/workflows/docker.yml/enable`, which needs the `actions: write` the caller grants. GitHub does not document whether this call resets the inactivity period. A workflow that has already been disabled can be enabled with `gh workflow enable docker.yml --repo <owner>/<repository>`.
 
-### Setup
+#### Setup
 
 Docker Hub and GitHub need one access token, stored in every image repository:
 
-1. On Docker Hub, «Account settings» → «Personal access tokens» → «Generate new token», access permission «Read & Write».
+1. In [Docker Home](https://app.docker.com), open the avatar menu, then «Account settings», «Personal access tokens» and «Generate new token». Select repository permission «Repo Read & Write» and generate the token ([token instructions](https://docs.docker.com/security/access-tokens/personal-access-tokens/), [permissions](https://docs.docker.com/security/access-tokens/reference/)).
 2. Store it as the secret `DOCKERHUB_TOKEN` in every repository. With the GitHub CLI, the token is read once, without echo, and never appears on a command line:
 
    ```bash
@@ -224,4 +229,4 @@ Docker Hub and GitHub need one access token, stored in every image repository:
    In the web interface: repository → «Settings» → «Secrets and variables» → «Actions» → «New repository secret».
 3. The Docker Hub user is the GitHub owner of the repository. Where it differs, set the repository variable `DOCKERHUB_USERNAME`.
 
-The standard GitHub runners, including the arm64 ones, are free for public repositories.
+The [standard GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), including arm64, are free for public repositories.

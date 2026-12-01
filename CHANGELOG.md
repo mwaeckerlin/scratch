@@ -1,4 +1,5 @@
-# Changelog
+- 2026-12-01 **1.1.20**
+    - Documentation separates runtime image usage, inherited variables and development of the shared publication workflow
 
 - 2026-11-30 **1.1.19**
     - The architecture of the image and of the publishing workflow is documented, with diagrams

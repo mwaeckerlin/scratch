@@ -7,11 +7,11 @@
 
 ### 1.1 Requirements Overview
 
-The author of a service image writes a multi-stage Dockerfile: he builds his software in a build image, then starts the final stage with `FROM mwaeckerlin/scratch` and copies only the runtime artefacts into it. The final image then runs as the unprivileged user `somebody`, contains no shell, and knows the variables of the family. He pushes his repository; its short caller `.github/workflows/docker.yml` hands the build to the reusable workflow of this repository, which builds, tests and publishes the image for amd64 and arm64 on the [image registry](#image-registry). The features are listed in [FEATURES.md](FEATURES.md).
+A service image author compiles the application in a build stage and copies its executable and required libraries into a final stage on `mwaeckerlin/scratch`. That base supplies the unprivileged user `somebody` and the family's environment variables. The repository's `.github/workflows/docker.yml` calls the reusable workflow, which builds, tests and publishes amd64 and arm64 images on the [image registry](#image-registry). [FEATURES.md](FEATURES.md) lists the supported behaviour.
 
 ### 1.2 Quality Goals
 
-1. **Headless:** a derived image contains nothing an attacker could execute besides the service.
+1. **Headless:** the base contains no shell, interpreter or package manager; a derived image supplies its runtime files.
 2. **Unprivileged:** every derived image starts as `somebody` without a line of its own.
 3. **One publishing path:** every image repository of the family builds, tests, tags and publishes by the same rules.
 
@@ -30,13 +30,13 @@ The author of a service image writes a multi-stage Dockerfile: he builds his sof
 
 ### 2.2 Organisational Constraints
 
-- A personal account of the [image registry](#image-registry) has 200 pulls per six hours; the source check spends one pull per parent image, at most three per published image and one more for the tag of its version. The check runs on the runners of the [CI service](#ci-service) with the token of the workflow.
+- An authenticated Personal account of the [image registry](#image-registry) has 200 pulls per six hours. Manifest GET requests count towards that rate limit; HEAD requests do not ([Docker Hub pull usage and limits](https://docs.docker.com/docker-hub/usage/pulls/)). The source check reads registry metadata on the runners of the [CI service](#ci-service), authenticated with the Docker Hub token.
 
 ## 3. Context and Scope
 
 ### 3.1 Business Context
 
-Derived images name this image in `FROM`; image repositories name the workflow in `uses: mwaeckerlin/scratch/.github/workflows/docker-image.yml@master`. The image knows nothing of the images built on it, and the workflow knows nothing of its callers.
+Derived images select this base with `FROM`. Their repositories call `uses: mwaeckerlin/scratch/.github/workflows/docker-image.yml@master`; the workflow reads each caller's Compose file, version and inputs to select and publish its images.
 
 ### 3.2 Technical Context
 
@@ -188,7 +188,7 @@ The labels are written by a second build from the cache with a compose file of t
 
 | Scenario | Measure |
 | --- | --- |
-| An attacker reaches code execution in a derived image | `tests/image-contract.sh`: no `sh`, `bash`, `busybox`, `perl` |
+| An interpreter is started in the base image | `tests/image-contract.sh`: no `sh`, `bash`, `busybox`, `perl` |
 | A child image is built without a `USER` line | `tests/config-contract.sh`: the image runs as `somebody` |
 | A parent image changes | `tests/check-contract.sh`: the scheduled check builds and names the source |
 | An architecture fails | `tests/workflow-contract.sh`: no published tag changes |
