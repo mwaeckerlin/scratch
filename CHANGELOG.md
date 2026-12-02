@@ -1,3 +1,8 @@
+- 2026-12-01 **1.1.23**
+    - The shared workflow builds every image once per architecture and pushes that build: it no longer builds the images a second time after the test to label them, and it pulls the parent images the check recorded before the build, so a parent published during a long build no longer makes a later build of the run start from scratch and run into the job limit of six hours
+    - A test that builds an image once more gets a warning in the run; the run still pushes the image of its build
+    - `npm test` tests the image of the build and no longer builds it once more
+
 - 2026-12-01 **1.1.22**
     - The version-branch caller example declares `build` only as a dispatch input; the shared workflow reads that input directly. It accepts no `with.build` argument.
     - Publication wording covers every requested architecture, and caller comments distinguish branch groups from runs started by a person.

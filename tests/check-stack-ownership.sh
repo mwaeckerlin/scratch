@@ -31,6 +31,25 @@ if [[ "${FAKE_DOWN:-}" == fail && " $* " == *" down "* ]]; then
     echo "the removal failed" >&2
     exit 1
 fi
+if [[ ( "$1" == volume || "$1" == network ) && "$2" == ls ]]; then
+    mode="${FAKE_VOLUMES:-absent}"
+    [[ "$1" == network ]] && mode="${FAKE_NETWORKS:-absent}"
+    # the query is `--filter label=...` or `--filter name=...`; FAKE_VIA names the one that answers,
+    # the other one is listed successfully and empty
+    query="${4%%=*}"
+    [[ "${FAKE_VIA:-both}" != both && "${FAKE_VIA}" != "${query}" ]] && exit 0
+    project="${COMPOSE_PROJECT_NAME:-}"
+    owner="${FAKE_OWNER:-${E2E_OWNER:-}}"
+    case "${mode}" in
+        fail) exit 1 ;;
+        substring) echo "other-${project}_x ffffffff" ;;
+        own) echo "${project}_x ${owner}" ;;
+        foreign) echo "${project}_x ffffffff" ;;
+        unlabelled) echo "${project}_x " ;;
+        mixed) echo "${project}_x ${owner}"; echo "${project}_y " ;;
+    esac
+    exit 0
+fi
 if [[ "$1" == ps ]]; then
     case "${FAKE_PS}" in
         fail) exit 1 ;;
@@ -141,6 +160,68 @@ for runner in "${RUNNERS[@]}"; do
     fi
 done
 exec 8>&-
+
+# the volumes and networks of the project are owner-checked as the containers are: with no container
+# listed, a missing, foreign or mixed owner or a failed listing, found by the label query or by the
+# name query alone, keeps everything; a name that only contains the project name is no resource of it
+for kind in volume network; do
+    for via in name label; do
+        for state in unlabelled foreign mixed fail; do
+            volumes=absent
+            networks=absent
+            if [[ "${kind}" == volume ]]; then volumes="${state}"; else networks="${state}"; fi
+            export FAKE_VOLUMES="${volumes}" FAKE_NETWORKS="${networks}" FAKE_VIA="${via}"
+            : > "${FAKE_DOCKER_LOG}"
+            OUTPUT=$(FAKE_PS=none bash -c 'source "$1/tests/check-stack.sh"; stack_use "$2"; COMPOSE=(docker compose -f x.yml); stack_down' _ "${ROOT}" "${STACK}" 2>&1)
+            STATUS=$?
+            CHANGED=0
+            _changed && CHANGED=1
+            unset FAKE_VOLUMES FAKE_NETWORKS FAKE_VIA
+            if [[ ${STATUS} -ne 0 && ${CHANGED} -eq 0 && ( "${OUTPUT}" == *"another owner"* || "${OUTPUT}" == *"could not be listed"* ) ]]; then
+                _pass "via_${via}_${state}_${kind}s_keep_the_stack"
+            else
+                _fail "via_${via}_${state}_${kind}s_keep_the_stack" "exit ${STATUS}, changed ${CHANGED}: ${OUTPUT: -300}"
+            fi
+        done
+    done
+    volumes=absent
+    networks=absent
+    if [[ "${kind}" == volume ]]; then volumes=substring; else networks=substring; fi
+    export FAKE_VOLUMES="${volumes}" FAKE_NETWORKS="${networks}" FAKE_VIA=name
+    : > "${FAKE_DOCKER_LOG}"
+            OUTPUT=$(FAKE_PS=none bash -c 'source "$1/tests/check-stack.sh"; stack_use "$2"; COMPOSE=(docker compose -f x.yml); stack_down' _ "${ROOT}" "${STACK}" 2>&1)
+            STATUS=$?
+            CHANGED=0
+            _changed && CHANGED=1
+    unset FAKE_VOLUMES FAKE_NETWORKS FAKE_VIA
+    if [[ ${CHANGED} -eq 1 ]]; then _pass "unrelated_substring_${kind}_name_does_not_block_the_removal"; else _fail "unrelated_substring_${kind}_name_does_not_block_the_removal" "exit ${STATUS}, changed ${CHANGED}: ${OUTPUT: -300}"; fi
+done
+export FAKE_VOLUMES=own FAKE_NETWORKS=own
+: > "${FAKE_DOCKER_LOG}"
+            OUTPUT=$(FAKE_PS=none bash -c 'source "$1/tests/check-stack.sh"; stack_use "$2"; COMPOSE=(docker compose -f x.yml); stack_down' _ "${ROOT}" "${STACK}" 2>&1)
+            STATUS=$?
+            CHANGED=0
+            _changed && CHANGED=1
+unset FAKE_VOLUMES FAKE_NETWORKS
+if [[ ${CHANGED} -eq 1 ]]; then _pass "owned_volumes_and_networks_do_not_block_the_removal"; else _fail "owned_volumes_and_networks_do_not_block_the_removal" "exit ${STATUS}, changed ${CHANGED}: ${OUTPUT: -300}"; fi
+
+# negative in a copy: without the volume and network check, the same foreign volume is removed with the stack
+LOOP='for kind in volume network; do'
+NOLOOP='for kind in; do'
+mkdir -p "$(dirname "${WORK}/mutant/tests/check-stack.sh")"
+MUTANT=$(<"${ROOT}/tests/check-stack.sh")
+MUTANT="${MUTANT/"${LOOP}"/"${NOLOOP}"}"
+printf '%s\n' "${MUTANT}" > "${WORK}/mutant/tests/check-stack.sh"
+if [[ "${MUTANT}" != *"${LOOP}"* ]]; then
+    : > "${FAKE_DOCKER_LOG}"
+    OUTPUT=$(FAKE_PS=none FAKE_VOLUMES=foreign FAKE_VIA=label bash -c 'source "$1"; stack_use "$2"; COMPOSE=(docker compose -f x.yml); stack_down' _ "${WORK}/mutant/tests/check-stack.sh" "${STACK}" 2>&1)
+    STATUS=$?
+    CHANGED=0
+    _changed && CHANGED=1
+    if [[ ${CHANGED} -eq 1 ]]; then _pass "mutant_without_the_volume_and_network_check_removes_the_foreign_volume"; else _fail "mutant_without_the_volume_and_network_check_removes_the_foreign_volume" "exit ${STATUS}, changed ${CHANGED}: ${OUTPUT: -300}"; fi
+else
+    _fail "mutant_of_the_volume_check_was_built" "the loop of the owner check has another form"
+fi
 
 echo ""
 echo "==> Ownership contract results: ${PASS} passed, ${FAIL} failed"

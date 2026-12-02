@@ -38,6 +38,24 @@ stack_owned() {
             return 1
         fi
     done <<< "${listing}"
+    local kind filter name
+    for kind in volume network; do
+        for filter in "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" "name=${COMPOSE_PROJECT_NAME}_"; do
+            if ! listing=$(docker "${kind}" ls --filter "${filter}" --format "{{.Name}} {{.Label \"${CHECK_LABEL}\"}}"); then
+                echo "the ${kind}s of the stack ${COMPOSE_PROJECT_NAME} could not be listed, so the stack stays" >&2
+                return 1
+            fi
+            while read -r name owner; do
+                [[ -z "${name}" ]] && continue
+                # the name filter matches inside a name; only the prefix belongs to this project
+                [[ "${filter}" == name=* && "${name}" != "${COMPOSE_PROJECT_NAME}_"* ]] && continue
+                if [[ "${owner}" != "${CHECK_OWNER}" ]]; then
+                    echo "the stack ${COMPOSE_PROJECT_NAME} holds the ${kind} ${name} of another owner, or of none, and stays" >&2
+                    return 1
+                fi
+            done <<< "${listing}"
+        done
+    done
 }
 
 # stack_down: removes the stack of COMPOSE with its volumes, when it is this

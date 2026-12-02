@@ -17,3 +17,9 @@ services:
       # without REGISTRY_PORT the host port is chosen by docker, so no two
       # checkouts and no other service ever collide on it
       - "127.0.0.1:${REGISTRY_PORT:-}:5000"
+
+networks:
+  default:
+    labels:
+      claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+      scratch.check-owner: ${CHECK_OWNER:?run the stack through tests/check-contract.sh}

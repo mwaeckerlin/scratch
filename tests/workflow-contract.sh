@@ -20,6 +20,9 @@
 #   commit is not published, with unchanged sources
 # - the override it writes makes `docker compose push` of the selected
 #   services (the family's `npm run deploy`) use the architecture tags
+# - the job build pulls the parents the check recorded, builds the images once
+#   with the labels of their sources, and no step after the build builds; a
+#   test that builds an image once more is named in a warning
 # It also checks that the caller of this repository uses the local workflow,
 # and that this caller and the caller templates of the README cancel the running
 # run of their branch on a push (concurrency with cancel-in-progress).
@@ -215,7 +218,9 @@ services:
 # The two shell steps run with stand-ins for docker and npm that only record
 # their arguments, so the test measures which tags they create and push.
 def shell_step(job, name, env, package=None):
-    step = next(s for s in workflow['jobs'][job]['steps'] if s.get('name') == name)
+    step = next((s for s in workflow['jobs'][job]['steps'] if s.get('name') == name), None)
+    if step is None:
+        return [f'the job {job} has no step «{name}»']
     with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as checkout:
         log = os.path.join(d, 'calls')
         for tool in ('docker', 'npm'):
@@ -242,19 +247,101 @@ def check_calls(name, got, expected):
 
 STAGE = json.dumps([['mwaeckerlin/x:nginx', 'mwaeckerlin/x:nginx-33'],
                     ['mwaeckerlin/x:latest', 'mwaeckerlin/x:latest']])
-check_calls('arch_step_tags_and_runs_deploy', shell_step('build', 'deploy under the architecture tag',
-                                                          {'STAGE': STAGE, 'ARCH': 'arm64'}), [
+check_calls('built_images_keep_the_architecture_tag', shell_step('build', 'keep the built images under the architecture tag',
+                                                                 {'STAGE': STAGE, 'ARCH': 'arm64'}), [
     'docker tag mwaeckerlin/x:nginx mwaeckerlin/x:nginx-33-arm64',
     'docker tag mwaeckerlin/x:latest mwaeckerlin/x:latest-arm64',
-    'npm run deploy',
 ])
+check_calls('arch_step_runs_deploy', shell_step('build', 'deploy under the architecture tag', {'SERVICES': 'nginx'}),
+            ['npm run deploy'])
 check_calls('arch_step_pushes_without_deploy_script', shell_step('build', 'deploy under the architecture tag',
-                                                                 {'STAGE': STAGE, 'ARCH': 'amd64', 'SERVICES': 'nginx php-fpm'},
+                                                                 {'SERVICES': 'nginx php-fpm'},
                                                                  package={'scripts': {'build': 'docker compose build'}}), [
-    'docker tag mwaeckerlin/x:nginx mwaeckerlin/x:nginx-33-amd64',
-    'docker tag mwaeckerlin/x:latest mwaeckerlin/x:latest-amd64',
     'docker compose push nginx php-fpm',
 ])
+
+# The build job builds the images once. The step build pulls nothing; the
+# parents the check recorded are pulled before it and tagged under the name the
+# Dockerfile gives them, so every later build of the job, a build by the test
+# included, takes the same parent from the local images and its layers from the
+# cache. Every step after the build runs with a stand-in for docker that records
+# its calls; none of them builds (regression: the step that labelled the images
+# built them once more after the test and resolved the parents again).
+RECORD = {'org.mwaeckerlin.parents': json.dumps({'mwaeckerlin/parent:latest': 'sha256:' + 'a' * 64,
+                                                 'mwaeckerlin/other@sha256:' + 'b' * 64: 'sha256:' + 'b' * 64}),
+          'org.mwaeckerlin.downloads': json.dumps({'https://example.com/file': '"e$tag"'})}
+
+
+def recorded_step(name, env, inspect='sha256:same'):
+    """Runs a step of the job build with a stand-in for docker that records its calls and answers an inspection
+    with `inspect`; returns the calls and the output of the step, whatever its status."""
+    step = next((s for s in workflow['jobs']['build']['steps'] if s.get('name') == name), None)
+    if step is None:
+        return [f'the job build has no step «{name}»'], '', None
+    with tempfile.TemporaryDirectory() as d:
+        log = os.path.join(d, 'calls')
+        open(os.path.join(d, 'docker'), 'w').write(
+            f'#!/bin/sh\necho "docker $*" >> {log}\ncase "$1 $2" in "image inspect") echo "{inspect}" ;; esac\n')
+        os.chmod(os.path.join(d, 'docker'), 0o755)
+        open(os.path.join(d, 'docker-compose.yml'), 'w').write('services: {}\n')
+        command = [sys.executable, '-c'] if step.get('shell', '').startswith('python3') else ['bash', '-e', '-c']
+        run = subprocess.run([*command, step['run']], cwd=d, capture_output=True, text=True,
+                             env={**os.environ, 'PATH': d + ':' + os.environ['PATH'], 'RUNNER_TEMP': d, **env})
+        calls = open(log).read().replace(d, '<temp>').splitlines() if os.path.exists(log) else []
+        labels = os.path.join(d, 'docker-compose.labels.yml')
+        written = json.load(open(labels)) if os.path.exists(labels) else None
+        return calls, run.stdout + run.stderr, written
+
+
+calls, _, _ = recorded_step('pull the parent images the check recorded', {'RECORD': json.dumps(RECORD)})
+check_calls('pull_step_takes_the_recorded_parents', calls, [
+    'docker pull --quiet mwaeckerlin/parent@sha256:' + 'a' * 64,
+    'docker tag mwaeckerlin/parent@sha256:' + 'a' * 64 + ' mwaeckerlin/parent:latest',
+    'docker pull --quiet mwaeckerlin/other@sha256:' + 'b' * 64,
+])
+build_steps = [s.get('name') for s in workflow['jobs']['build']['steps']]
+check_calls('parents_are_pulled_before_the_build', 'pull the parent images the check recorded' in build_steps
+            and build_steps.index('pull the parent images the check recorded') + 1 == build_steps.index('build'), True)
+
+calls, _, written = recorded_step('build', {'RECORD': json.dumps(RECORD), 'SERVICES': 'nginx php-fpm',
+                                            'COMPOSE_FILES': 'docker-compose.yml:<temp>/docker-compose.deploy.yml'})
+labels = (written or {}).get('services', {}).get('nginx', {}).get('build', {}).get('labels', {})
+check_calls('build_step_builds_once_with_the_labels',
+            (calls, sorted(written['services']) if written else None,
+             {k: v for k, v in labels.items() if k != 'org.mwaeckerlin.built'}, 'org.mwaeckerlin.built' in labels),
+            (['docker compose -f docker-compose.yml -f <temp>/docker-compose.labels.yml build nginx php-fpm'],
+             ['nginx', 'php-fpm'],
+             {k: v.replace('$', '$$') for k, v in RECORD.items()}, True))
+
+after_build = [s for s in workflow['jobs']['build']['steps'][build_steps.index('build') + 1:] if s.get('name')]
+built_again = []
+for step in after_build:
+    name = step['name']
+    if name in ('test', 'install the development dependencies') or 'run' not in step:
+        continue
+    calls, _, _ = recorded_step(name, {'RECORD': json.dumps(RECORD), 'SERVICES': 'nginx', 'STAGE': STAGE, 'ARCH': 'amd64',
+                                       'COMPOSE_FILES': 'docker-compose.yml:<temp>/docker-compose.deploy.yml'})
+    built_again += [f'{name}: {c}' for c in calls if ' build' in f' {c} '.replace(' buildx ', ' ')]
+check_calls('no_step_after_the_build_builds', built_again, [])
+
+# A test that builds an image once more replaces its name; the run names it,
+# and the deploy pushes the image of the step build all the same.
+_, out, _ = recorded_step('name a test that built an image once more', {'STAGE': STAGE, 'ARCH': 'amd64'})
+check_calls('test_that_kept_the_images_is_not_named', '::warning::' in out, False)
+step = next((s for s in workflow['jobs']['build']['steps'] if s.get('name') == 'name a test that built an image once more'),
+            {'run': 'echo the job build has no step that names the test; exit 1'})
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, 'docker'), 'w').write(
+        '#!/bin/sh\ncase "$5" in *-amd64) echo sha256:built ;; *) echo sha256:rebuilt ;; esac\n')
+    os.chmod(os.path.join(d, 'docker'), 0o755)
+    run = subprocess.run(['bash', '-e', '-c', step['run']], capture_output=True, text=True,
+                         env={**os.environ, 'PATH': d + ':' + os.environ['PATH'], 'STAGE': STAGE, 'ARCH': 'amd64'})
+    check_calls('test_that_built_an_image_once_more_is_named', (run.returncode, run.stdout.splitlines()), (0, [
+        '::warning::the test built mwaeckerlin/x:nginx once more; the deploy pushes the image of the step build, '
+        'mwaeckerlin/x:nginx-33-amd64',
+        '::warning::the test built mwaeckerlin/x:latest once more; the deploy pushes the image of the step build, '
+        'mwaeckerlin/x:latest-amd64',
+    ]))
 PUBLISH = json.dumps([{'source': 'mwaeckerlin/x:latest',
                        'tags': ['mwaeckerlin/x:latest', 'mwaeckerlin/x:20260926', 'mwaeckerlin/x:1.3.2']}])
 check_calls('deploy_step_joins_into_every_tag', shell_step('deploy', 'join the architectures into all tags',

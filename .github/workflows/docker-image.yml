@@ -22,8 +22,9 @@
 # A rule may name `aliases`, further suffixes under which the same image is
 # published, such as the names of a branch before its suffix changed.
 #
-# Per architecture: `docker compose build`, `npm test`, the labels of the
-# sources, then `npm run deploy`
+# Per architecture: the parent images the check recorded are pulled, one
+# `docker compose build` builds the images with the labels of their sources,
+# `npm test` tests them, then `npm run deploy` pushes the images of that build
 # with a compose override that names every image with an architecture tag of
 # this run (`latest-run4711-amd64`, `nginx-33-run4711-arm64`, 4711 being the
 # run id, so that no other run replaces the image between the push and the
@@ -533,8 +534,61 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
           docker system prune --all --force
           df -h /
+      - name: pull the parent images the check recorded
+        shell: python3 {0}
+        env:
+          RECORD: ${{ needs.check.outputs.record }}
+        run: |
+          # a build takes a parent from the local images before it asks the
+          # registry: with the parent the check recorded under its name here,
+          # every build of this job, a build by the test included, uses that
+          # parent, so a parent published while the job runs misses no cache
+          import json, os, subprocess
+          record = json.loads(os.environ.get('RECORD') or '{}')
+          for reference, digest in json.loads(record.get('org.mwaeckerlin.parents') or '{}').items():
+              if '@' in reference:
+                  subprocess.run(['docker', 'pull', '--quiet', reference], check=True)
+                  continue
+              recorded = reference.rsplit(':', 1)[0] + '@' + digest
+              subprocess.run(['docker', 'pull', '--quiet', recorded], check=True)
+              subprocess.run(['docker', 'tag', recorded, reference], check=True)
+              print(reference, 'is', recorded)
       - name: build
-        run: docker compose build ${{ steps.select.outputs.services }}
+        shell: python3 {0}
+        env:
+          RECORD: ${{ needs.check.outputs.record }}
+          SERVICES: ${{ steps.select.outputs.services }}
+          COMPOSE_FILES: ${{ steps.select.outputs.compose-files }}
+        run: |
+          # the labels of the sources come with the one build, from a compose
+          # file of this step; a later build `FROM <image>` with labels would run
+          # the ONBUILD instructions of the image and leave them out of the
+          # result. The build time is a label, because a build from the cache
+          # keeps the creation time of the layers it already held.
+          import datetime, json, os, subprocess
+          services = os.environ['SERVICES'].split()
+          record = json.loads(os.environ.get('RECORD') or '{}')
+          command = ['docker', 'compose', 'build', *services]
+          if record:
+              record['org.mwaeckerlin.built'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+              compose = os.environ['COMPOSE_FILES'].split(':', 1)[0]
+              labels = {k: v.replace('$', '$$') for k, v in record.items()}
+              path = os.path.join(os.environ['RUNNER_TEMP'], 'docker-compose.labels.yml')
+              with open(path, 'w') as out:
+                  json.dump({'services': {s: {'build': {'labels': labels}} for s in services}}, out, indent=2)
+              command = ['docker', 'compose', '-f', compose, '-f', path, 'build', *services]
+              print('labels', *labels, 'on', *services)
+          subprocess.run(command, check=True)
+      - name: keep the built images under the architecture tag
+        env:
+          STAGE: ${{ steps.select.outputs.stage }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # the deploy pushes this tag, so a test that builds an image once more
+          # replaces the image name and leaves the image of the build in place
+          for pair in $(echo "$STAGE" | jq -r '.[] | .[0] + "=" + .[1]'); do
+            docker tag "${pair%%=*}" "${pair#*=}-$ARCH"
+          done
       - name: install the development dependencies
         if: inputs.test != '' && hashFiles('package-lock.json') != ''
         run: npm ci
@@ -543,47 +597,29 @@ jobs:
         env:
           TEST: ${{ inputs.test }}
         run: bash -c "$TEST"
-      - name: label the images with the sources they are built from
-        shell: python3 {0}
+      - name: name a test that built an image once more
+        if: inputs.test != ''
         env:
-          RECORD: ${{ needs.check.outputs.record }}
-          SERVICES: ${{ steps.select.outputs.services }}
-          COMPOSE_FILES: ${{ steps.select.outputs.compose-files }}
+          STAGE: ${{ steps.select.outputs.stage }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          # after the test, which may have built the images once more through
-          # a compose file of its own: the images are built once more from their
-          # own Dockerfile, with the labels in a compose file of this step, so
-          # every layer comes from the cache of the tested build. A build of
-          # `FROM <image>` with labels would run the ONBUILD instructions of the
-          # image and leave them out of the result, which broke every base image
-          # that has them. The build time is a label too, because a build from
-          # the cache keeps the creation time of the layers it already held.
-          import datetime, json, os, subprocess
-          record = json.loads(os.environ.get('RECORD') or '{}')
-          if record:
-              record['org.mwaeckerlin.built'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-              compose = os.environ['COMPOSE_FILES'].split(':', 1)[0]
-              labels = {k: v.replace('$', '$$') for k, v in record.items()}
-              path = os.path.join(os.environ['RUNNER_TEMP'], 'docker-compose.labels.yml')
-              with open(path, 'w') as out:
-                  json.dump({'services': {s: {'build': {'labels': labels}} for s in os.environ['SERVICES'].split()}}, out, indent=2)
-              subprocess.run(['docker', 'compose', '-f', compose, '-f', path, 'build', *os.environ['SERVICES'].split()], check=True)
-              print('labels', *labels, 'on', os.environ['SERVICES'])
+          for pair in $(echo "$STAGE" | jq -r '.[] | .[0] + "=" + .[1]'); do
+            built=$(docker image inspect --format '{{.Id}}' "${pair#*=}-$ARCH")
+            current=$(docker image inspect --format '{{.Id}}' "${pair%%=*}" 2> /dev/null || true)
+            if [ "$current" != "$built" ]; then
+              echo "::warning::the test built ${pair%%=*} once more; the deploy pushes the image of the step build, ${pair#*=}-$ARCH"
+            fi
+          done
       - uses: docker/login-action@v4
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || github.repository_owner }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: deploy under the architecture tag
         env:
-          STAGE: ${{ steps.select.outputs.stage }}
           SERVICES: ${{ steps.select.outputs.services }}
-          ARCH: ${{ matrix.arch }}
           COMPOSE_FILE: ${{ steps.select.outputs.compose-files }}
           COMPOSE_PATH_SEPARATOR: ":"
         run: |
-          for pair in $(echo "$STAGE" | jq -r '.[] | .[0] + "=" + .[1]'); do
-            docker tag "${pair%%=*}" "${pair#*=}-$ARCH"
-          done
           if jq -e '.scripts.deploy' package.json > /dev/null 2>&1; then
             npm run deploy
           else
@@ -596,9 +632,9 @@ jobs:
           STAGE: ${{ steps.select.outputs.stage }}
           ARCH: ${{ matrix.arch }}
         run: |
-          # read back from the registry, so that a build after the labelling,
-          # by the test or by the deploy script, fails this run instead of
-          # making every following check build again
+          # read back from the registry, so that a deploy script that builds
+          # the images once more fails this run instead of making every
+          # following check build again
           import json, os, subprocess, sys
           record = json.loads(os.environ.get('RECORD') or '{}')
           for _, staging in json.loads(os.environ['STAGE']) if record else []:
@@ -615,7 +651,7 @@ jobs:
               missing = sorted(k for k, v in record.items() if labels.get(k) != v)
               if missing or 'org.mwaeckerlin.built' not in labels:
                   print(f'::error::{pushed} was pushed without the labels {", ".join(missing) or "org.mwaeckerlin.built"};'
-                        ' a build after the step that labels the images replaced them')
+                        ' a build after the step build replaced them')
                   sys.exit(1)
               print(pushed, 'carries the labels of its sources')
 

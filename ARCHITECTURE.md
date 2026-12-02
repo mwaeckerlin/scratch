@@ -103,7 +103,7 @@ deploy --> tags : all tags
 | Job | Task |
 | --- | --- |
 | `check` | selects the images and tags, enables the scheduled workflow, decides whether a source changed |
-| `build` | per architecture: `docker compose build`, `npm test`, labels with the sources, `npm run deploy` under an architecture tag, reads the labels back |
+| `build` | per architecture: pulls the recorded parents, one `docker compose build` with the labels of the sources, `npm test`, `npm run deploy` under an architecture tag, reads the labels back |
 | `deploy` | keeps the replaced image under its build day, joins the architecture tags into every tag |
 | `versions` | after a push of `version-base`, regenerates the version branches and starts their builds |
 | `branches` | in the scheduled run, starts the workflow on every version branch and git tag a rule names |
@@ -180,7 +180,11 @@ The build and publishing rules live once, in `docker-image.yml`; a caller is a s
 
 ### 9.3 Labels on the Image Configuration
 
-The labels are written by a second build from the cache with a compose file of the step, because a build `FROM <image>` would run the `ONBUILD` instructions and leave them out of the result.
+The labels come with the one build of the images, from a compose file of the step, because a later build `FROM <image>` would run the `ONBUILD` instructions and leave them out of the result.
+
+### 9.4 One Build per Job
+
+The job `build` builds the images once and pushes the result of that build. Before it, the job pulls the parents the check recorded and tags them under their names, because Docker takes a parent from the local images before it asks the registry: every later build of the job, such as a build by the test of a repository, then uses the same parent and the cache of the first build. Without it, a parent published during a build of several hours made the next build of the job resolve the new parent, miss the cache and build everything again, until the job limit of six hours ended the run.
 
 ## 10. Quality Requirements
 

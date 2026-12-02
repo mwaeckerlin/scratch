@@ -2,7 +2,7 @@
 # Check contract: a scheduled run of the reusable workflow builds only when a
 # source of an image changed.
 #
-# The steps that select, decide, label, build, push and join are taken out of
+# The steps that select, decide, pull, build, push and join are taken out of
 # .github/workflows/docker-image.yml and run against the real registry of
 # tests/check/docker-compose.yml and a web server this test serves, so an
 # image goes the whole way from the check to the published tag and back:
@@ -13,6 +13,8 @@
 # - an image older than `rebuild-days` builds
 # - a push and a manual start always build, a start by the scheduled run checks
 # - the record the check computes reaches the labels of the published image
+# - a parent published while the build job runs reaches no build of the job,
+#   also where the test of the project builds the images once more
 # - a lookup that fails for another reason than a missing image fails the run
 #
 # tests/check-stack.sh locks the checkout's project and verifies container
@@ -52,10 +54,12 @@ SELECT = step('check', 'id', 'select')['run']
 DECIDE = step('check', 'id', 'decide')['run']
 JOIN = step('deploy', 'name', 'join the architectures into all tags')['run']
 # the steps of the build job that make and publish the images, in the order the job runs them
-LABEL = 'label the images with the sources they are built from'
+PULL = 'pull the parent images the check recorded'
+NAMED = 'name a test that built an image once more'
 PROVE = 'prove that the pushed images carry the labels of their sources'
 ORDER = [s['name'] for s in jobs['build']['steps'] if s.get('name') in
-         ('build', 'test', LABEL, 'deploy under the architecture tag', PROVE)]
+         (PULL, 'build', 'keep the built images under the architecture tag', 'test', NAMED,
+          'deploy under the architecture tag', PROVE)]
 REGISTRY = f"localhost:{os.environ['REGISTRY_PORT']}"
 WEB = None  # the address of the web server, known once it is bound
 # the project of the stack comes from COMPOSE_PROJECT_NAME, set by tests/check-stack.sh
@@ -287,24 +291,29 @@ RUN wget -O /usr/bin/tool {WEB}/o/r/releases/latest/download/tool \\
         command = [sys.executable, '-c'] if found.get('shell', '').startswith('python3') else ['bash', '-e', '-c']
         if may_fail:
             return subprocess.run([*command, resolve(found['run'])], cwd=project, env=env, capture_output=True, text=True)
-        execute([*command, resolve(found['run'])], cwd=project, env=env)
+        printed[name] = execute([*command, resolve(found['run'])], cwd=project, env=env)
         return outputs(output)
 
-    def publish(record=None, skip=()):
-        """Builds, tests, labels, pushes and joins the images through the steps of a run, in the order of the build
-        job, labelled with the record, or with none, as an image published before the check; the test command of the
-        project builds the images once more, through the compose file of its tests."""
+    printed = {}  # what each step of the last run printed
+
+    def publish(record=None, unlabelled=False, between=None):
+        """Pulls the parents, builds, tests, pushes and joins the images through the steps of a run, in the order of
+        the build job, labelled with the record, or with none, as an image published before the check; the test command
+        of the project builds the images once more, through the compose file of its tests. `unlabelled` builds without
+        the record and returns the run of the step that reads the labels back; `between` runs after the build and
+        before the test."""
         chosen = select()
         context = {'matrix.arch': 'amd64', 'inputs.test': 'npm test', **{f'steps.select.outputs.{k}': v for k, v in chosen.items()}}
         context['needs.check.outputs.record'] = json.dumps(record or {})
         for image, staging in json.loads(chosen['stage']):
             local_images.update((image, f'{staging}-amd64'))
+        printed.clear()
         for name in ORDER:
-            if name in skip:
-                continue
-            if name == PROVE and skip:
+            if name == 'test' and between:
+                between()
+            if name == PROVE and unlabelled:
                 return run_step('build', name, context, may_fail=True)
-            run_step('build', name, context)
+            run_step('build', name, {**context, 'needs.check.outputs.record': '{}'} if unlabelled and name == 'build' else context)
         execute(['bash', '-e', '-c', JOIN], env={**os.environ, 'PUBLISH': chosen['publish'], 'ARCHITECTURES': 'amd64'})
 
     def published_labels(tag):
@@ -318,7 +327,7 @@ RUN wget -O /usr/bin/tool {WEB}/o/r/releases/latest/download/tool \\
               jobs['build']['needs'] == 'check' and 'needs.check.outputs.build' in jobs['build']['if'],
               f"build needs {jobs['build'].get('needs')}, if {jobs['build'].get('if')}")
         check('check_and_build_select_the_same_images', step('check', 'id', 'select') == step('build', 'id', 'select'))
-        check('build_job_runs_the_steps_the_round_trip_runs', len(ORDER) == 5, ORDER)
+        check('build_job_runs_the_steps_the_round_trip_runs', len(ORDER) == 7, ORDER)
 
         push_image(f'{REGISTRY}/x/parent', 'one')
         build, record, out = decide(event='push', actor='marc', cwd=reading)
@@ -356,7 +365,7 @@ RUN wget -O /usr/bin/tool {WEB}/o/r/releases/latest/download/tool \\
         docker('pull', '--quiet', f'{REGISTRY}/x/app:latest')
         onbuild = docker('image', 'inspect', '--format', '{{json .Config.OnBuild}}', f'{REGISTRY}/x/app:latest').strip()
         check('onbuild_survives_the_labels', 'ARG lang' in onbuild, onbuild)
-        unlabelled = publish(record, skip=(LABEL,))
+        unlabelled = publish(record, unlabelled=True)
         check('push_without_labels_fails_the_run',
               unlabelled.returncode != 0 and 'was pushed without the labels' in unlabelled.stdout,
               unlabelled.stdout + unlabelled.stderr)
@@ -409,6 +418,27 @@ RUN wget -O /usr/bin/tool {WEB}/o/r/releases/latest/download/tool \\
         check('image_older_than_rebuild_days_builds', build is True and 'was built 8 days ago' in out, out)
         build, _, out = decide(now=later, days='9')
         check('rebuild_days_sets_the_age', build is False, out)
+
+        # A parent published while the job runs reaches no build of the job. The daemon holds no parent under its
+        # name, as on a fresh runner; after the build, a new parent is published under that name in the registry,
+        # and the test of the project builds the images once more (regression: every later build resolved the parent
+        # in the registry again, missed the cache and built the image a second time).
+        _, record, _ = decide(event='push', actor='marc')
+        docker('image', 'rm', f'{REGISTRY}/x/parent:latest')
+
+        def publish_a_new_parent():
+            push_image(f'{REGISTRY}/x/later', 'later')
+            docker('buildx', 'imagetools', 'create', '-t', f'{REGISTRY}/x/parent:latest', f'{REGISTRY}/x/later:latest')
+
+        publish(record, between=publish_a_new_parent)
+        layers = {name: docker('image', 'inspect', '--format', '{{json .RootFS.Layers}}', f'{REGISTRY}/x/app:{name}').strip()
+                  for name in ('latest', 'latest-run4711-amd64', 'tool', 'tool-run4711-amd64')}
+        check('parent_published_during_the_run_reaches_no_build',
+              layers['latest'] == layers['latest-run4711-amd64'] and layers['tool'] == layers['tool-run4711-amd64'],
+              layers)
+        check('test_that_builds_once_more_is_named',
+              f'::warning::the test built {REGISTRY}/x/app:latest once more' in printed.get(NAMED, ''),
+              printed.get(NAMED))
 
         with tempfile.TemporaryDirectory() as broken:
             write(broken, {'docker-compose.yml': f'services:\n  app: {{build: ., image: "{REGISTRY}/x/app"}}\n'
