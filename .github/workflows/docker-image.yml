@@ -22,6 +22,11 @@
 # A rule may name `aliases`, further suffixes under which the same image is
 # published, such as the names of a branch before its suffix changed.
 #
+# A repository whose build arguments follow from something that is known only
+# at build time names a command in `pre-build`: it runs in the job `check` and in
+# every job `build`, before `docker compose config` selects the images, and
+# exports the values through the file `$GITHUB_ENV`.
+#
 # Per architecture: the parent images the check recorded are pulled, one
 # `docker compose build` builds the images with the labels of their sources,
 # `npm test` tests them, then `npm run deploy` pushes the images of that build
@@ -102,6 +107,10 @@ on:
         description: 'command that regenerates and force-pushes the version branches from the commit in the environment variable BASE_COMMIT (`git checkout -B <branch> "$BASE_COMMIT"`); it runs after a green deploy of a push to `version-base`, and every branch it moved is then built with `-f build=true`, which the caller declares as a workflow_dispatch input; the caller grants `contents: write`'
         type: string
         default: ''
+      pre-build:
+        description: 'command of the repository (a script path or a shell line, run with `bash -e -c` in the root of the checkout) that runs after the checkout and before the images are selected and built, in the job `check` and in every job `build`; it may write lines `NAME=value` to the file named by `$GITHUB_ENV`, which every later step of the job reads, so the compose file can take a build argument from the environment (`args: [NAME]`); empty for none'
+        type: string
+        default: ''
     secrets:
       DOCKERHUB_TOKEN:
         required: true
@@ -124,6 +133,12 @@ jobs:
           # a token left in .git/config would let any of them push to the
           # repository (found in the review of parlwin 1.10.0, 2026-11-04)
           persist-credentials: false
+      - &pre-build
+        name: run the command before the build
+        if: inputs.pre-build != ''
+        env:
+          PRE_BUILD: ${{ inputs.pre-build }}
+        run: bash -e -c "$PRE_BUILD"
       - &select
         name: select the images and tags of this repository
         id: select
@@ -526,6 +541,7 @@ jobs:
       publish: ${{ steps.select.outputs.publish }}
     steps:
       - *checkout
+      - *pre-build
       - *select
       - name: free disk space
         if: inputs.free-disk

@@ -583,6 +583,43 @@ elif args[:3] == ['buildx', 'imagetools', 'inspect']:
                 (build, code, 'mwaeckerlin/x:nginx-nc33-v1.1.3, the version of this commit, is not published yet' in out),
                 ('true', 0, True))
 
+# The optional input `pre-build` names a command of the repository that runs before the
+# images are selected and built, in the job check and in every job build, and
+# exports build arguments through $GITHUB_ENV. Absent, the step does not run
+# and the workflow behaves as before; present, its exports reach the later
+# steps and its failure fails the job. The workflow names no child project.
+pre_build = workflow[True]['workflow_call']['inputs'].get('pre-build', {})
+check_calls('pre_build_input_defaults_to_none', (pre_build.get('type'), pre_build.get('default')), ('string', ''))
+for job in ('check', 'build'):
+    names = [s.get('name') for s in workflow['jobs'][job]['steps']]
+    position = names.index('run the command before the build') if 'run the command before the build' in names else -1
+    check_calls(f'pre_build_runs_in_{job}_between_checkout_and_select',
+                (position, names[position + 1] if position >= 0 else None,
+                 workflow['jobs'][job]['steps'][0].get('uses', '').startswith('actions/checkout')),
+                (1, 'select the images and tags of this repository', True))
+    step = workflow['jobs'][job]['steps'][position]
+    check_calls(f'pre_build_absent_skips_the_step_in_{job}', (step.get('if'), step['env']), ("inputs.pre-build != ''",
+                                                                                         {'PRE_BUILD': '${{ inputs.pre-build }}'}))
+
+
+def pre_build_run(command):
+    """Runs the step with `command` as the input, with a file standing in for $GITHUB_ENV."""
+    step = next(s for s in workflow['jobs']['check']['steps'] if s.get('name') == 'run the command before the build')
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, 'prepare.sh'), 'w').write('echo "FIRST=one" >> "$GITHUB_ENV"\necho "SECOND=two words" >> "$GITHUB_ENV"\n')
+        run = subprocess.run(['bash', '-e', '-c', step['run']], cwd=d, capture_output=True, text=True,
+                             env={**os.environ, 'PRE_BUILD': command, 'GITHUB_ENV': os.path.join(d, 'env')})
+        exported = open(os.path.join(d, 'env')).read().splitlines() if os.path.exists(os.path.join(d, 'env')) else []
+        return run.returncode, exported
+
+
+check_calls('pre_build_present_exports_through_github_env', pre_build_run('bash prepare.sh'),
+            (0, ['FIRST=one', 'SECOND=two words']))
+check_calls('pre_build_failure_fails_the_step', pre_build_run('false; echo REACHED=1 >> "$GITHUB_ENV"'), (1, []))
+check_calls('pre_build_names_no_child_project',
+            [word for word in ('nextcloud', 'php') if word in json.dumps(pre_build).lower() + json.dumps(workflow['jobs']['check']['steps'][1]).lower()],
+            [])
+
 print(f'\n==> Workflow contract results: {passed} passed, {failed} failed')
 sys.exit(1 if failed else 0)
 EOF

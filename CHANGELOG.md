@@ -1,3 +1,6 @@
+- 2026-12-03 **1.1.24**
+    - New optional input `pre-build` of the shared workflow: a command of the calling repository that runs before the images are selected and built, in the job `check` and in every job `build`, and exports build arguments through `$GITHUB_ENV`
+
 - 2026-12-01 **1.1.23**
     - The shared workflow builds every image once per architecture and pushes that build: it no longer builds the images a second time after the test to label them, and it pulls the parent images the check recorded before the build, so a parent published during a long build no longer makes a later build of the run start from scratch and run into the job limit of six hours
     - A test that builds an image once more gets a warning in the run; the run still pushes the image of its build
