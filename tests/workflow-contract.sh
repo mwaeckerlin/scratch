@@ -546,6 +546,9 @@ with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as projec
               'org.mwaeckerlin.downloads': '{}',
               'org.mwaeckerlin.built': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     published = os.path.join(d, 'published')
+    limited = os.path.join(d, 'limited')
+    counted = os.path.join(d, 'counted')
+    open(limited, 'w').close()
     open(os.path.join(d, 'docker'), 'w').write(f'''#!{sys.executable}
 import json, os, sys
 args = sys.argv[1:]
@@ -553,6 +556,9 @@ if args[:2] == ['compose', 'config']:
     print(json.dumps({{'services': {{'nginx': {{'build': {{'context': '.'}}, 'image': 'mwaeckerlin/x:nginx'}}}}}}))
 elif args[:3] == ['buildx', 'imagetools', 'inspect']:
     reference = args[3]
+    if reference in open({limited!r}).read().split():
+        open({counted!r}, 'a').write('x')
+        sys.exit('ERROR: ' + reference + ': 429 Too Many Requests')
     if reference == 'mwaeckerlin/parent:latest':
         sys.stdout.write({parent_raw!r})
     elif reference not in open({published!r}).read().split():
@@ -564,15 +570,18 @@ elif args[:3] == ['buildx', 'imagetools', 'inspect']:
 ''')
     os.chmod(os.path.join(d, 'docker'), 0o755)
 
-    def decided(tags):
+    def decided(tags, event='workflow_dispatch', actor='github-actions[bot]', limit=()):
         open(published, 'w').write(' '.join(tags))
+        open(limited, 'w').write(' '.join(limit))
+        open(counted, 'w').close()
         result = os.path.join(d, 'decide-output')
         open(result, 'w').close()
         run = subprocess.run([sys.executable, '-c', decide['run']], cwd=project, capture_output=True, text=True,
                              env={**os.environ, 'PATH': d + ':' + os.environ['PATH'], 'GITHUB_OUTPUT': result,
                                   'SERVICES': selected['services'], 'PUBLISH': selected['publish'],
-                                  'VERSIONED': selected['versioned'], 'EVENT': 'workflow_dispatch',
-                                  'ACTOR': 'github-actions[bot]', 'FORCE': '', 'REBUILD_DAYS': '7', 'NOW': ''})
+                                  'VERSIONED': selected['versioned'], 'EVENT': event,
+                                  'ACTOR': actor, 'FORCE': '', 'REBUILD_DAYS': '7', 'NOW': '',
+                                  'LOOKUP_BACKOFF': '0,0'})
         found = dict(l.split('=', 1) for l in open(result).read().splitlines() if '=' in l)
         return found.get('build'), run.returncode, run.stdout + run.stderr
 
@@ -582,6 +591,65 @@ elif args[:3] == ['buildx', 'imagetools', 'inspect']:
     check_calls('scheduled_start_of_a_new_version_builds',
                 (build, code, 'mwaeckerlin/x:nginx-nc33-v1.1.3, the version of this commit, is not published yet' in out),
                 ('true', 0, True))
+
+    # Docker Hub counts every manifest GET as a pull and answers 429 above the
+    # limit of the account. The lookups run logged in, a 429 is repeated after the
+    # backoff, and a scheduled run that stays limited decides nothing: it builds
+    # nothing and does not fail. A run that always builds goes on.
+    names = [s.get('name') or s.get('uses') for s in workflow['jobs']['check']['steps']]
+    check_calls('login_precedes_the_lookups',
+                (names.index('docker/login-action@v4') < names.index('decide whether a source of the images changed')), True)
+    for limit in (['mwaeckerlin/parent:latest'], ['mwaeckerlin/x:nginx-nc33']):
+        build, code, out = decided(['mwaeckerlin/x:nginx-nc33', 'mwaeckerlin/x:nginx-nc33-v1.1.3'], limit=limit)
+        check_calls(f'scheduled_run_limited_on_{limit[0]}_decides_nothing',
+                    (build, code, open(counted).read(), '::warning::' in out, '::error::' in out),
+                    ('false', 0, 'xxx', True, False))
+    build, code, out = decided(['mwaeckerlin/x:nginx-nc33'], event='push', actor='marc', limit=['mwaeckerlin/parent:latest'])
+    check_calls('push_run_limited_on_a_parent_still_builds', (build, code, 'it is not recorded' in out), ('true', 0, True))
+
+    # The steps that pull the recorded parents, read the pushed images back and
+    # keep the replaced image repeat a 429 and then fail; an answer that never
+    # came proves nothing. A stand-in for docker answers 429 a given number of
+    # times, then the image with the labels of the record.
+    state = os.path.join(d, 'answers')
+    open(os.path.join(d, 'docker'), 'w').write(f'''#!{sys.executable}
+import json, sys
+args = sys.argv[1:]
+if args[:1] == ['tag']:
+    sys.exit(0)
+left = int(open({state!r}).read() or 0)
+open({state!r} + '.calls', 'a').write('x')
+if left > 0:
+    open({state!r}, 'w').write(str(left - 1))
+    sys.exit('Error response from daemon: 429 Too Many Requests')
+if args[:1] == ['pull']:
+    sys.exit(0)
+print(json.dumps({{'created': '2026-11-01T00:00:00Z', 'config': {{'Labels': {{'a': '1', 'org.mwaeckerlin.built': 'now'}}}}}}))
+''')
+    os.chmod(os.path.join(d, 'docker'), 0o755)
+    steps = {s.get('name'): s for job in ('build', 'deploy') for s in workflow['jobs'][job]['steps']}
+    pull_step = steps['pull the parent images the check recorded']
+    prove_step = steps['prove that the pushed images carry the labels of their sources']
+    keep_step = steps['keep the image that is replaced under the day it was built']
+
+    def limited_step(step, answers, **env):
+        open(state, 'w').write(str(answers))
+        open(state + '.calls', 'w').close()
+        run = subprocess.run([sys.executable, '-c', step['run']], cwd=project, capture_output=True, text=True,
+                             env={**os.environ, 'PATH': d + ':' + os.environ['PATH'], 'LOOKUP_BACKOFF': '0,0,0', **env})
+        return run.returncode, len(open(state + '.calls').read()), run.stdout + run.stderr
+
+    pull_env = {'RECORD': json.dumps({'org.mwaeckerlin.parents': json.dumps({'mwaeckerlin/parent:latest': 'sha256:00'})})}
+    record_env = {'RECORD': json.dumps({'a': '1', 'org.mwaeckerlin.built': 'now'}),
+                  'STAGE': json.dumps([['mwaeckerlin/x:nginx', 'mwaeckerlin/x:nginx-run1']]), 'ARCH': 'amd64'}
+    for name, step, env in (('pull', pull_step, pull_env), ('read_back', prove_step, record_env),
+                            ('keep_replaced', keep_step, {'PUBLISH': json.dumps([{'tags': ['mwaeckerlin/x:nginx']}])})):
+        code, calls, out = limited_step(step, 99, **env)
+        check_calls(f'{name}_fails_after_the_repeated_429', (code, calls, '::error::' in out), (1, 4, True))
+    code, calls, out = limited_step(pull_step, 2, **pull_env)
+    check_calls('pull_repeats_a_429_and_succeeds', (code, calls), (0, 3))
+    code, calls, out = limited_step(prove_step, 2, **record_env)
+    check_calls('read_back_repeats_a_429_and_succeeds', (code, calls, 'carries the labels' in out), (0, 3, True))
 
 # The optional input `pre-build` names a command of the repository that runs before the
 # images are selected and built, in the job check and in every job build, and

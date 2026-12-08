@@ -1,3 +1,6 @@
+- 2026-12-08 **1.1.25**
+    - Docker Hub answers with `429 Too Many Requests` once an account has used its pulls of six hours: the job `build` logs in before it pulls the parents, every registry lookup of the check, the pull of the recorded parents, the read-back of the pushed images and the lookup before the dated tag repeat a 429 after a backoff, a scheduled check that stays limited decides nothing and fails nothing, and the check prints its number of lookups
+
 - 2026-12-03 **1.1.24**
     - New optional input `pre-build` of the shared workflow: a command of the calling repository that runs before the images are selected and built, in the job `check` and in every job `build`, and exports build arguments through `$GITHUB_ENV`
 
