@@ -498,6 +498,14 @@ check_calls('build_reads_the_repository_only', workflow['jobs']['build'].get('pe
 build_checkout = next(s for s in workflow['jobs']['build']['steps'] if s.get('uses', '').startswith('actions/checkout'))
 check_calls('build_checkout_keeps_no_token', (build_checkout.get('with') or {}).get('persist-credentials'), False)
 
+# A failed architecture must not cancel the other legs, so a red pipeline shows
+# the result of every architecture. Publication still needs every leg: `deploy`
+# has no `if` and so runs only after all legs of `build` succeeded.
+check_calls('every_matrix_strategy_sets_fail_fast_false',
+            [job for job, body in workflow['jobs'].items()
+             if 'matrix' in (body.get('strategy') or {}) and (body['strategy'].get('fail-fast') is not False)], [])
+check_calls('deploy_needs_every_leg_of_build', (workflow['jobs']['deploy'].get('needs'), workflow['jobs']['deploy'].get('if')), ('build', None))
+
 # Every scheduled run enables the calling workflow through the API; a token
 # without `actions: write` leaves a warning and fails nothing.
 keep_alive = next(s for s in workflow['jobs']['check']['steps'] if s.get('name') == 'keep the scheduled workflow enabled')

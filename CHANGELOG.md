@@ -1,3 +1,6 @@
+- 2026-12-08 **1.1.26**
+    - The matrix of the job `build` sets `fail-fast: false`: a failed amd64 leg no longer cancels the arm64 leg, so a red pipeline shows the result of every architecture, and `deploy` still runs only after every leg succeeded
+
 - 2026-12-08 **1.1.25**
     - Docker Hub answers with `429 Too Many Requests` once an account has used its pulls of six hours: the job `build` logs in before it pulls the parents, every registry lookup of the check, the pull of the recorded parents, the read-back of the pushed images and the lookup before the dated tag repeat a 429 after a backoff, a scheduled check that stays limited decides nothing and fails nothing, and the check prints its number of lookups
 
