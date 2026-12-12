@@ -714,6 +714,10 @@ jobs:
         if: inputs.test != '' && needs.check.outputs.test-jobs == '[]'
         env:
           TEST: ${{ inputs.test }}
+          # read-only by the permissions of the job; a test that reads the GitHub
+          # API gets 1000 requests per hour per repository instead of 60 per
+          # runner address
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash -c "$TEST"
       - name: name a test that built an image once more
         if: inputs.test != '' && needs.check.outputs.test-jobs == '[]'
@@ -836,6 +840,8 @@ jobs:
       - name: test
         env:
           TEST: ${{ matrix.command }}
+          # as in the job build
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash -c "$TEST"
       - name: show the free disk space after the test
         if: always()

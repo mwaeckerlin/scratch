@@ -131,6 +131,8 @@ Pushes cancel an earlier running pipeline in the same branch group. Scheduled ru
 
 The job `build` runs `npm ci` and the test of the repository, which execute third-party code, and so does the job `test` with `test-jobs`. Whatever the caller grants, those jobs get a token that only reads the repository, and their checkout leaves no token in `.git/config`, so no development dependency can push to the repository.
 
+The step that runs `test`, and with `test-jobs` the step that runs each command, gets this read-only token in the environment variable `GITHUB_TOKEN`. A test that reads the GitHub API, such as the newest release of a project at `https://api.github.com/repos/<owner>/<repo>/releases/latest`, sends it as `Authorization: Bearer $GITHUB_TOKEN`, and GitHub then allows 1000 requests per hour per repository instead of 60 per hour per runner address, above which it answers 403 or 429 and the test fails. The token expires when the job ends; no other step, `npm ci` included, gets it.
+
 Every repository uses the same hourly schedule. The scheduled run builds only when a source changed, so no repository needs a clock time after the images it is built on: a child sees a new parent image within the hour after the parent's run published it, and a chain of seven levels is through in about seven to eight hours.
 
 A repository that deviates adds a `with:` block:

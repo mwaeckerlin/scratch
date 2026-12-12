@@ -26,6 +26,8 @@
 # - with `test-jobs`, the job build pushes without testing, and the job test
 #   runs every command per architecture on the pushed images, pulled under
 #   their names; the deploy waits for every test job
+# - the test step of the job build and of the job test get the read-only token
+#   of the run as GITHUB_TOKEN in their env, and no other step does
 # It also checks that the caller of this repository uses the local workflow,
 # and that this caller and the caller templates of the README cancel the running
 # run of their branch on a push (concurrency with cancel-in-progress).
@@ -37,7 +39,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 python3 - <<'EOF'
-import datetime, hashlib, json, os, subprocess, sys, tempfile, yaml
+import datetime, hashlib, json, os, re, subprocess, sys, tempfile, yaml
 
 workflow = yaml.safe_load(open('.github/workflows/docker-image.yml'))
 # PyYAML reads the key `on` as the boolean True
@@ -819,7 +821,27 @@ check_calls('test_job_installs_only_with_a_lock_file',
              test_by_name.get('install the development dependencies', {}).get('run')),
             ("hashFiles('package-lock.json') != ''", 'npm ci'))
 check_calls('test_job_runs_its_command', (test_by_name.get('test', {}).get('env'), test_by_name.get('test', {}).get('run')),
-            ({'TEST': '${{ matrix.command }}'}, 'bash -c "$TEST"'))
+            ({'TEST': '${{ matrix.command }}', 'GITHUB_TOKEN': '${{ github.token }}'}, 'bash -c "$TEST"'))
+
+# The token reaches only the two test steps, through their env, never through a script.
+carriers = [('workflow', None)] if 'GITHUB_TOKEN' in (workflow.get('env') or {}) else []
+for job, body in workflow['jobs'].items():
+    if 'GITHUB_TOKEN' in (body.get('env') or {}):
+        carriers.append((job, None))
+    carriers += [(job, s.get('name'), s['env']['GITHUB_TOKEN']) for s in body.get('steps', [])
+                 if 'GITHUB_TOKEN' in (s.get('env') or {})]
+check_calls('only_the_test_steps_get_the_github_token', carriers,
+            [('build', 'test', '${{ github.token }}'), ('test', 'test', '${{ github.token }}')])
+# under another name or as an input of an action, the token reaches no other
+# step of the jobs that run third-party code
+check_calls('no_other_step_of_build_or_test_gets_the_token',
+            [(job, s.get('name') or s.get('uses'), key) for job in ('build', 'test') for s in workflow['jobs'][job]['steps']
+             for key, value in {**(s.get('env') or {}), **(s.get('with') or {})}.items()
+             if re.search(r'github\.token|secrets\.GITHUB_TOKEN', str(value))],
+            [('build', 'test', 'GITHUB_TOKEN'), ('test', 'test', 'GITHUB_TOKEN')])
+check_calls('no_script_expands_a_token',
+            [(job, s.get('name')) for job, body in workflow['jobs'].items() for s in body.get('steps', [])
+             if re.search(r'\$\{\{[^}]*token', s.get('run', ''), re.IGNORECASE)], [])
 pull_names = [s.get('name') for s in test_job.get('steps', [])]
 check_calls('test_job_pulls_before_it_tests',
             'pull the images the job build pushed under their own names' in pull_names and 'test' in pull_names

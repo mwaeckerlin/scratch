@@ -1,3 +1,6 @@
+- 2026-12-13 **1.1.28**
+    - The test of a repository gets the read-only token of the run as `GITHUB_TOKEN`, so a test that reads the GitHub API, such as the newest release of a project, is no longer stopped by the limit of 60 anonymous requests per hour per runner address
+
 - 2026-12-12 **1.1.27**
     - The new input `test-jobs` lists test commands that run in jobs of their own per architecture: the job `build` builds and pushes the images under the architecture tag without testing, the job `test` pulls them under their names and runs one command each, and the deploy publishes only after every test job succeeded; each test job shows the free disk space before and after its test; without the input a repository tests in the job `build` as before, and the job `versions` still runs after the deploy
 
