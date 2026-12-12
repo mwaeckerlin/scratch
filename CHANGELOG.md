@@ -1,3 +1,6 @@
+- 2026-12-12 **1.1.27**
+    - The new input `test-jobs` lists test commands that run in jobs of their own per architecture: the job `build` builds and pushes the images under the architecture tag without testing, the job `test` pulls them under their names and runs one command each, and the deploy publishes only after every test job succeeded; each test job shows the free disk space before and after its test; without the input a repository tests in the job `build` as before, and the job `versions` still runs after the deploy
+
 - 2026-12-08 **1.1.26**
     - The matrix of the job `build` sets `fail-fast: false`: a failed amd64 leg no longer cancels the arm64 leg, so a red pipeline shows the result of every architecture, and `deploy` still runs only after every leg succeeded
 

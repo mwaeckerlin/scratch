@@ -69,6 +69,7 @@ package "mwaeckerlin" {
   package "Workflow docker-image.yml" {
     [check] as check
     [build] as build
+    [test] as test
     [deploy] as deploy
   }
 }
@@ -84,6 +85,8 @@ env --> prod
 user --> prod : passwd, group, homes
 check --> build : sources changed
 build --> deploy : architecture tags
+build --> test : architecture tags, with test-jobs
+test --> deploy : tests passed
 deploy --> tags : all tags
 @enduml
 ```
@@ -103,8 +106,9 @@ deploy --> tags : all tags
 | Job | Task |
 | --- | --- |
 | `check` | selects the images and tags, enables the scheduled workflow, decides whether a source changed |
-| `build` | per architecture: pulls the recorded parents, one `docker compose build` with the labels of the sources, `npm test`, `npm run deploy` under an architecture tag, reads the labels back |
-| `deploy` | keeps the replaced image under its build day, joins the architecture tags into every tag |
+| `build` | per architecture: pulls the recorded parents, one `docker compose build` with the labels of the sources, `npm test` unless `test-jobs` names the tests, `npm run deploy` under an architecture tag, reads the labels back |
+| `test` | only with `test-jobs`, per architecture and command: pulls the images under the architecture tag, tags them under their names and runs the command |
+| `deploy` | after every leg of `build` and of `test`: keeps the replaced image under its build day, joins the architecture tags into every tag |
 | `versions` | after a push of `version-base`, regenerates the version branches and starts their builds |
 | `branches` | in the scheduled run, starts the workflow on every version branch and git tag a rule names |
 

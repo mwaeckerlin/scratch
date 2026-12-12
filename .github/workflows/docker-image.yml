@@ -38,6 +38,14 @@
 # host. The tags of a run stay on Docker Hub. A failed architecture job prevents
 # the final publication.
 #
+# A repository whose tests take longer than one job names them in
+# `test-jobs`, a list of commands. The job build then builds and pushes the
+# images under the architecture tag without testing them, and the job test runs
+# every command in a job of its own per architecture, on the pushed images
+# pulled under their own names; the deploy joins them only after every test
+# job succeeded. Without `test-jobs`, `test` runs in the job build as described
+# above.
+#
 # A push, a manual start and a git tag release always build. A scheduled run,
 # and a run the scheduled run starts on a version branch, first runs the job
 # `check`, which builds only when a source of an image changed since the
@@ -83,6 +91,10 @@ on:
         description: command that tests the built images before they are deployed; empty for none
         type: string
         default: npm test
+      test-jobs:
+        description: 'JSON list of test commands; each runs in a job of its own per architecture, after the job build pushed the images under their architecture tag, on those images pulled under their own names, and `test` does not run; `[]` or empty runs `test` in the job build before the push'
+        type: string
+        default: '[]'
       free-disk:
         description: remove the preinstalled SDKs and images of the runner before the build; measured 2026-09-26 on the 145GB root, free space went from 87 to 114GB on amd64 and from 108 to 123GB on arm64
         type: boolean
@@ -108,7 +120,7 @@ on:
         type: string
         default: ''
       pre-build:
-        description: 'command of the repository (a script path or a shell line, run with `bash -e -c` in the root of the checkout) that runs after the checkout and before the images are selected and built, in the job `check` and in every job `build`; it may write lines `NAME=value` to the file named by `$GITHUB_ENV`, which every later step of the job reads, so the compose file can take a build argument from the environment (`args: [NAME]`); empty for none'
+        description: 'command of the repository (a script path or a shell line, run with `bash -e -c` in the root of the checkout) that runs after the checkout and before the images are selected and built, in the job `check`, in every job `build` and in every job `test`; it may write lines `NAME=value` to the file named by `$GITHUB_ENV`, which every later step of the job reads, so the compose file can take a build argument from the environment (`args: [NAME]`); empty for none'
         type: string
         default: ''
     secrets:
@@ -121,6 +133,7 @@ jobs:
     outputs:
       build: ${{ steps.decide.outputs.build }}
       record: ${{ steps.decide.outputs.record }}
+      test-jobs: ${{ steps.test-jobs.outputs.commands }}
     steps:
       - &checkout
         uses: actions/checkout@v5
@@ -254,6 +267,27 @@ jobs:
               output.write(f"publish={json.dumps(publish)}\n")
               output.write(f"versioned={json.dumps(versioned)}\n")
               output.write(f"compose-files={compose}:{override_file}\n")
+      - name: read the test jobs
+        id: test-jobs
+        shell: python3 {0}
+        env:
+          TEST_JOBS: ${{ inputs.test-jobs }}
+        run: |
+          # one spelling for the jobs build and test: an empty input, `[ ]` and
+          # `[]` all mean no test job, and an input that is no list of commands
+          # fails here instead of in an empty matrix
+          import json, os, sys
+          text = os.environ.get('TEST_JOBS', '').strip() or '[]'
+          try:
+              commands = json.loads(text)
+          except json.JSONDecodeError as error:
+              commands = error
+          if not isinstance(commands, list) or not all(isinstance(c, str) and c.strip() for c in commands):
+              print(f'::error::test-jobs is no JSON list of commands: {text}')
+              sys.exit(1)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'commands={json.dumps(commands)}\n')
+          print('test jobs:', *(commands or ['none, the job build runs `test`']))
       - name: keep the scheduled workflow enabled
         if: github.event_name == 'schedule'
         env:
@@ -674,15 +708,15 @@ jobs:
             docker tag "${pair%%=*}" "${pair#*=}-$ARCH"
           done
       - name: install the development dependencies
-        if: inputs.test != '' && hashFiles('package-lock.json') != ''
+        if: inputs.test != '' && needs.check.outputs.test-jobs == '[]' && hashFiles('package-lock.json') != ''
         run: npm ci
       - name: test
-        if: inputs.test != ''
+        if: inputs.test != '' && needs.check.outputs.test-jobs == '[]'
         env:
           TEST: ${{ inputs.test }}
         run: bash -c "$TEST"
       - name: name a test that built an image once more
-        if: inputs.test != ''
+        if: inputs.test != '' && needs.check.outputs.test-jobs == '[]'
         env:
           STAGE: ${{ steps.select.outputs.stage }}
           ARCH: ${{ matrix.arch }}
@@ -743,8 +777,75 @@ jobs:
                   sys.exit(1)
               print(pushed, 'carries the labels of its sources')
 
+  test:
+    # with `test-jobs`, every command tests the images of the job build in a job
+    # of its own per architecture, so that no job runs the whole suite; the job
+    # build pushed them under the architecture tag before, and the job deploy
+    # joins them only after every test job succeeded
+    needs: [check, build]
+    if: needs.check.outputs.test-jobs != '[]'
+    # the test runs third-party code, as in the job build
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.architectures) }}
+        command: ${{ fromJSON(needs.check.outputs.test-jobs) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - *checkout
+      - *pre-build
+      - *select
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || github.repository_owner }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: pull the images the job build pushed under their own names
+        shell: python3 {0}
+        env:
+          STAGE: ${{ steps.select.outputs.stage }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # the test reads the images under the names of the compose file, as
+          # in the job build, and so tests exactly the images the deploy joins
+          import json, os, subprocess, sys, time
+          backoff = [float(s) for s in (os.environ.get('LOOKUP_BACKOFF') or '15,45,120').split(',') if s.strip()]
+          for image, staging in json.loads(os.environ['STAGE']):
+              pushed = f"{staging}-{os.environ['ARCH']}"
+              for wait in [0] + backoff:
+                  time.sleep(wait)
+                  run = subprocess.run(['docker', 'pull', '--quiet', pushed], capture_output=True, text=True)
+                  if run.returncode == 0 or not ('429' in run.stderr or 'too many requests' in run.stderr.lower()):
+                      break
+                  print(f'{pushed}: 429 Too Many Requests')
+              if run.returncode:
+                  print(f'::error::{pushed} cannot be pulled: {run.stderr.strip()}')
+                  sys.exit(1)
+              subprocess.run(['docker', 'tag', pushed, image], check=True)
+              print(image, 'is', pushed)
+      # the job builds nothing of its own beyond what a test builds on the
+      # pulled images, so it keeps the free space of the runner (87GB on amd64,
+      # 108GB on arm64 measured 2026-09-26) without `free-disk`, which took over
+      # 3 minutes; the log shows the space before and after the test
+      - name: show the free disk space
+        run: df -h /
+      - name: install the development dependencies
+        if: hashFiles('package-lock.json') != ''
+        run: npm ci
+      - name: test
+        env:
+          TEST: ${{ matrix.command }}
+        run: bash -c "$TEST"
+      - name: show the free disk space after the test
+        if: always()
+        run: df -h /
+
   deploy:
-    needs: build
+    # every leg of build, and with `test-jobs` every test job, succeeded; the
+    # job test is skipped without `test-jobs`
+    needs: [build, test]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: docker/login-action@v4
@@ -808,9 +909,12 @@ jobs:
     # a push of the base branch rebuilds every version branch from that very
     # commit, so each major version publishes the version just pushed; a push
     # with the GITHUB_TOKEN starts no workflow, so the job starts each branch
-    # itself, with build=true past the check of unchanged sources
+    # itself, with build=true past the check of unchanged sources; without
+    # test-jobs the job test is skipped, and a skipped job skips every job
+    # after it whose condition has no status function, so the condition reads
+    # the result of deploy itself
     needs: deploy
-    if: github.event_name == 'push' && inputs.version-branches != '' && github.ref_name == inputs.version-base
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && github.event_name == 'push' && inputs.version-branches != '' && github.ref_name == inputs.version-base }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5

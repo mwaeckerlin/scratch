@@ -23,6 +23,9 @@
 # - the job build pulls the parents the check recorded, builds the images once
 #   with the labels of their sources, and no step after the build builds; a
 #   test that builds an image once more is named in a warning
+# - with `test-jobs`, the job build pushes without testing, and the job test
+#   runs every command per architecture on the pushed images, pulled under
+#   their names; the deploy waits for every test job
 # It also checks that the caller of this repository uses the local workflow,
 # and that this caller and the caller templates of the README cancel the running
 # run of their branch on a push (concurrency with cancel-in-progress).
@@ -447,7 +450,67 @@ with tempfile.TemporaryDirectory() as d:
 versions = workflow['jobs']['versions']
 check_calls('versions_runs_after_the_deploy_of_a_push_of_the_base',
             (versions.get('needs'), versions.get('if')),
-            ('deploy', "github.event_name == 'push' && inputs.version-branches != '' && github.ref_name == inputs.version-base"))
+            ('deploy', "${{ !cancelled() && needs.deploy.result == 'success' && github.event_name == 'push' && "
+                       "inputs.version-branches != '' && github.ref_name == inputs.version-base }}"))
+
+
+def job_results(conditions, needs, outcomes, context):
+    """Which jobs run, as GitHub decides it: a condition without a status
+    function means `success() && <condition>`, and success() holds only where
+    every job before it in the chain of `needs` succeeded, so a skipped job
+    skips every job after it whose condition reads no status. `outcomes` names
+    the result of a job that runs, success where it names none."""
+    import re
+    results = {}
+
+    def ancestors(job):
+        found = set()
+        for need in needs.get(job, []):
+            found |= {need} | ancestors(need)
+        return found
+
+    for job in conditions:
+        def value(path, job=job):
+            parts = path.split('.')
+            if parts[0] == 'needs' and parts[2] == 'result':
+                return results[parts[1]]
+            return context[path]
+        condition = conditions[job] or ''
+        condition = condition.strip().removeprefix('${{').removesuffix('}}').strip() or 'true'
+        if not re.search(r'\b(success|failure|always|cancelled)\(', condition):
+            condition = f'success() && ({condition})'
+        expression = re.sub(r"\b(?:github|inputs|needs)(?:\.[A-Za-z0-9_-]+)+", lambda m: f'value({m.group(0)!r})', condition)
+        expression = expression.replace('&&', ' and ').replace('||', ' or ')
+        expression = re.sub(r'!(?!=)', ' not ', expression)
+        runs = eval(expression, {'value': value, 'true': True, 'cancelled': lambda: False, 'always': lambda: True,
+                                 'success': lambda job=job: all(results[a] == 'success' for a in ancestors(job)),
+                                 'failure': lambda job=job: any(results[a] == 'failure' for a in ancestors(job))})
+        results[job] = outcomes.get(job, 'success') if runs else 'skipped'
+    return results
+
+
+# The conditions of check, build, test, deploy and versions, evaluated: a push of
+# the base branch of a caller without test-jobs skips the job test, and versions
+# still runs after the deploy (review of scratch 1.1.27: with a condition
+# without a status function, versions was skipped after every such push).
+chain = ('check', 'build', 'test', 'deploy', 'versions')
+conditions = {job: workflow['jobs'][job].get('if') for job in chain}
+needs = {job: ([n] if isinstance(n, str) else list(n or [])) for job in chain for n in [workflow['jobs'][job].get('needs')]}
+push = {'github.event_name': 'push', 'github.ref_name': 'master', 'inputs.version-branches': 'make branches',
+        'inputs.version-base': 'master', 'needs.check.outputs.build': 'true', 'needs.check.outputs.test-jobs': '[]'}
+for name, context, outcomes, ran in (
+        ('versions_runs_after_a_push_without_test_jobs', push, {}, True),
+        ('versions_runs_after_a_push_with_passed_test_jobs', {**push, 'needs.check.outputs.test-jobs': '["npm test"]'}, {}, True),
+        ('versions_skips_after_a_failed_test_job', {**push, 'needs.check.outputs.test-jobs': '["npm test"]'},
+         {'test': 'failure'}, False),
+        ('versions_skips_after_a_failed_build', push, {'build': 'failure'}, False),
+        ('versions_skips_a_scheduled_run', {**push, 'github.event_name': 'schedule'}, {}, False),
+        ('versions_skips_another_branch', {**push, 'github.ref_name': 'feature'}, {}, False)):
+    check_calls(name, job_results(conditions, needs, outcomes, context)['versions'] != 'skipped', ran)
+# the evaluation reproduces the regression: the former condition skips versions after a push without test-jobs
+former = {**conditions, 'versions': "github.event_name == 'push' && inputs.version-branches != '' && github.ref_name == inputs.version-base"}
+check_calls('former_versions_condition_skipped_after_a_push_without_test_jobs',
+            job_results(former, needs, {}, push)['versions'], 'skipped')
 versions_checkout = next(s for s in versions['steps'] if s.get('uses', '').startswith('actions/checkout'))
 check_calls('versions_checkout_reads_the_history', (versions_checkout.get('with') or {}).get('fetch-depth'), 0)
 versions_step = next(s for s in versions['steps'] if s.get('name', '').startswith('regenerate the version branches'))
@@ -500,11 +563,15 @@ check_calls('build_checkout_keeps_no_token', (build_checkout.get('with') or {}).
 
 # A failed architecture must not cancel the other legs, so a red pipeline shows
 # the result of every architecture. Publication still needs every leg: `deploy`
-# has no `if` and so runs only after all legs of `build` succeeded.
+# runs only after all legs of `build` succeeded, and with `test-jobs` all test
+# jobs; without `test-jobs` the job test is skipped, which `deploy` accepts.
 check_calls('every_matrix_strategy_sets_fail_fast_false',
             [job for job, body in workflow['jobs'].items()
              if 'matrix' in (body.get('strategy') or {}) and (body['strategy'].get('fail-fast') is not False)], [])
-check_calls('deploy_needs_every_leg_of_build', (workflow['jobs']['deploy'].get('needs'), workflow['jobs']['deploy'].get('if')), ('build', None))
+check_calls('deploy_needs_every_leg_of_build_and_of_test',
+            (workflow['jobs']['deploy'].get('needs'), workflow['jobs']['deploy'].get('if')),
+            (['build', 'test'], "${{ !cancelled() && needs.build.result == 'success' && "
+                                "(needs.test.result == 'success' || needs.test.result == 'skipped') }}"))
 
 # Every scheduled run enables the calling workflow through the API; a token
 # without `actions: write` leaves a warning and fails nothing.
@@ -695,6 +762,103 @@ check_calls('pre_build_failure_fails_the_step', pre_build_run('false; echo REACH
 check_calls('pre_build_names_no_child_project',
             [word for word in ('nextcloud', 'php') if word in json.dumps(pre_build).lower() + json.dumps(workflow['jobs']['check']['steps'][1]).lower()],
             [])
+
+# The optional input `test-jobs` lists test commands for a repository whose
+# tests make one job too long. Absent (`[]`), the job build tests before its
+# push as before and the job test does not run. Present, the job build skips
+# its test and pushes, and the job test runs every command per architecture on
+# the pushed images, pulled under the names of the compose file.
+test_jobs = workflow[True]['workflow_call']['inputs'].get('test-jobs', {})
+check_calls('test_jobs_input_defaults_to_none', (test_jobs.get('type'), test_jobs.get('default')), ('string', '[]'))
+read_test_jobs = next((s for s in workflow['jobs']['check']['steps'] if s.get('id') == 'test-jobs'), {})
+check_calls('check_reads_the_test_jobs_into_its_output',
+            (read_test_jobs.get('env'), workflow['jobs']['check']['outputs'].get('test-jobs')),
+            ({'TEST_JOBS': '${{ inputs.test-jobs }}'}, '${{ steps.test-jobs.outputs.commands }}'))
+
+
+def read_test_jobs_run(value):
+    """Runs the step that reads `test-jobs` with `value` as the input; returns its status and the output it wrote."""
+    if 'run' not in read_test_jobs:
+        return None, 'the job check has no step test-jobs'
+    with tempfile.TemporaryDirectory() as d:
+        output = os.path.join(d, 'output')
+        run = subprocess.run([sys.executable, '-c', read_test_jobs['run']], capture_output=True, text=True,
+                             env={**os.environ, 'TEST_JOBS': value, 'GITHUB_OUTPUT': output})
+        return run.returncode, open(output).read() if os.path.exists(output) else ''
+
+
+for name, value in (('default', '[]'), ('empty', ''), ('blank_list', '[ ]')):
+    check_calls(f'test_jobs_{name}_means_none', read_test_jobs_run(value), (0, 'commands=[]\n'))
+check_calls('test_jobs_list_passes_unchanged', read_test_jobs_run('["npm run a", "npm run b"]'),
+            (0, 'commands=["npm run a", "npm run b"]\n'))
+for name, value in (('no_json', 'npm test'), ('no_list', '"npm test"'), ('empty_command', '["npm test", " "]'),
+                    ('no_string', '[1]')):
+    check_calls(f'test_jobs_{name}_fails_the_check', read_test_jobs_run(value), (1, ''))
+build_by_name = {s.get('name'): s for s in workflow['jobs']['build']['steps'] if s.get('name')}
+check_calls('build_tests_only_without_test_jobs',
+            [build_by_name.get(name, {}).get('if') for name in
+             ('install the development dependencies', 'test', 'name a test that built an image once more')],
+            ["inputs.test != '' && needs.check.outputs.test-jobs == '[]' && hashFiles('package-lock.json') != ''",
+             "inputs.test != '' && needs.check.outputs.test-jobs == '[]'",
+             "inputs.test != '' && needs.check.outputs.test-jobs == '[]'"])
+check_calls('build_pushes_in_both_ways', 'if' in build_by_name.get('deploy under the architecture tag', {'if': 'missing'}), False)
+test_job = workflow['jobs'].get('test', {})
+test_checkout = next((s for s in test_job.get('steps', []) if s.get('uses', '').startswith('actions/checkout')), {})
+check_calls('test_job_runs_only_with_test_jobs',
+            (test_job.get('needs'), test_job.get('if'), test_job.get('permissions'),
+             (test_checkout.get('with') or {}).get('persist-credentials'), (test_job.get('strategy') or {}).get('matrix')),
+            (['check', 'build'], "needs.check.outputs.test-jobs != '[]'", {'contents': 'read'}, False,
+             {'arch': '${{ fromJSON(inputs.architectures) }}', 'command': '${{ fromJSON(needs.check.outputs.test-jobs) }}'}))
+test_by_name = {s.get('name'): s for s in test_job.get('steps', []) if s.get('name')}
+check_calls('test_job_selects_the_images_it_pulls',
+            ([s.get('id') for s in test_job.get('steps', []) if s.get('id')],
+             test_by_name.get('pull the images the job build pushed under their own names', {}).get('env')),
+            (['select'], {'STAGE': '${{ steps.select.outputs.stage }}', 'ARCH': '${{ matrix.arch }}'}))
+check_calls('test_job_installs_only_with_a_lock_file',
+            (test_by_name.get('install the development dependencies', {}).get('if'),
+             test_by_name.get('install the development dependencies', {}).get('run')),
+            ("hashFiles('package-lock.json') != ''", 'npm ci'))
+check_calls('test_job_runs_its_command', (test_by_name.get('test', {}).get('env'), test_by_name.get('test', {}).get('run')),
+            ({'TEST': '${{ matrix.command }}'}, 'bash -c "$TEST"'))
+pull_names = [s.get('name') for s in test_job.get('steps', [])]
+check_calls('test_job_pulls_before_it_tests',
+            'pull the images the job build pushed under their own names' in pull_names and 'test' in pull_names
+            and pull_names.index('pull the images the job build pushed under their own names') < pull_names.index('test'), True)
+# the job keeps the free space of the runner and shows it before and after the test
+check_calls('test_job_shows_the_free_disk_space',
+            [(s.get('name'), s.get('if'), s.get('run')) for s in test_job.get('steps', []) if 'df -h' in (s.get('run') or '')],
+            [('show the free disk space', None, 'df -h /'), ('show the free disk space after the test', 'always()', 'df -h /')])
+
+
+def test_job_pull(answer):
+    """Runs the pull step of the job test with a stand-in for docker that answers every pull with `answer`
+    (a status and a message); returns the status of the step and the calls."""
+    step = test_by_name.get('pull the images the job build pushed under their own names')
+    if step is None:
+        return None, ['the job test has no pull step']
+    with tempfile.TemporaryDirectory() as d:
+        log = os.path.join(d, 'calls')
+        status, message = answer
+        open(os.path.join(d, 'docker'), 'w').write(
+            f'#!/bin/sh\necho "docker $*" >> {log}\n'
+            f'case "$1" in pull) echo "{message}" >&2; exit {status} ;; esac\n')
+        os.chmod(os.path.join(d, 'docker'), 0o755)
+        run = subprocess.run([sys.executable, '-c', step['run']], capture_output=True, text=True,
+                             env={**os.environ, 'PATH': d + ':' + os.environ['PATH'], 'STAGE': STAGE, 'ARCH': 'arm64',
+                                  'LOOKUP_BACKOFF': '0,0'})
+        return run.returncode, open(log).read().splitlines() if os.path.exists(log) else []
+
+
+check_calls('test_job_pulls_the_pushed_images_under_their_names', test_job_pull((0, '')), (0, [
+    'docker pull --quiet mwaeckerlin/x:nginx-33-arm64',
+    'docker tag mwaeckerlin/x:nginx-33-arm64 mwaeckerlin/x:nginx',
+    'docker pull --quiet mwaeckerlin/x:latest-arm64',
+    'docker tag mwaeckerlin/x:latest-arm64 mwaeckerlin/x:latest',
+]))
+check_calls('test_job_fails_where_an_image_is_missing', test_job_pull((1, 'manifest unknown')),
+            (1, ['docker pull --quiet mwaeckerlin/x:nginx-33-arm64']))
+check_calls('test_job_repeats_a_429_then_fails', test_job_pull((1, 'toomanyrequests: 429 Too Many Requests')),
+            (1, ['docker pull --quiet mwaeckerlin/x:nginx-33-arm64'] * 3))
 
 print(f'\n==> Workflow contract results: {passed} passed, {failed} failed')
 sys.exit(1 if failed else 0)
