@@ -1,3 +1,6 @@
+- 2026-12-13 **1.1.29**
+    - A test job of `test-jobs` that hangs, such as a pull that Docker Hub keeps answering with `429 Too Many Requests`, ends after 20 minutes and fails the run, instead of running until the runner stops it
+
 - 2026-12-13 **1.1.28**
     - The test of a repository gets the read-only token of the run as `GITHUB_TOKEN`, so a test that reads the GitHub API, such as the newest release of a project, is no longer stopped by the limit of 60 anonymous requests per hour per runner address
 

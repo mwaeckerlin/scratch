@@ -26,6 +26,7 @@
 # - with `test-jobs`, the job build pushes without testing, and the job test
 #   runs every command per architecture on the pushed images, pulled under
 #   their names; the deploy waits for every test job
+# - every test job ends after 20 minutes; the job build has no limit yet
 # - the test step of the job build and of the job test get the read-only token
 #   of the run as GITHUB_TOKEN in their env, and no other step does
 # It also checks that the caller of this repository uses the local workflow,
@@ -570,6 +571,11 @@ check_calls('build_checkout_keeps_no_token', (build_checkout.get('with') or {}).
 check_calls('every_matrix_strategy_sets_fail_fast_false',
             [job for job, body in workflow['jobs'].items()
              if 'matrix' in (body.get('strategy') or {}) and (body['strategy'].get('fail-fast') is not False)], [])
+# A test job is meant to take 15 minutes: every test job ends after 20, so a pull
+# that Docker Hub keeps limiting or a hung test fails the run there. The job build
+# has no limit yet: several callers build for longer than 20 minutes.
+check_calls('test_job_ends_after_20_minutes',
+            {job: workflow['jobs'][job].get('timeout-minutes') for job in ('build', 'test')}, {'build': None, 'test': 20})
 check_calls('deploy_needs_every_leg_of_build_and_of_test',
             (workflow['jobs']['deploy'].get('needs'), workflow['jobs']['deploy'].get('if')),
             (['build', 'test'], "${{ !cancelled() && needs.build.result == 'success' && "
