@@ -8,7 +8,8 @@
 #
 # The images are the compose services that have both `build` and `image`.
 # A service whose build context lies in a git submodule is skipped: it belongs
-# to the submodule's own repository, which publishes it itself.
+# to the submodule's own repository, which publishes it itself. A service with
+# a compose profile counts only where `compose-profiles` names its profile.
 #
 # Tags. An image `repo:latest` is published as `latest`, `YYYYMMDD` (the day
 # of the build, UTC), `<version>` and `<version>-YYYYMMDD`, the version taken
@@ -95,6 +96,10 @@ on:
         description: 'JSON list of test commands; each runs in a job of its own per architecture, after the job build pushed the images under their architecture tag, on those images pulled under their own names, and `test` does not run; `[]` or empty runs `test` in the job build before the push'
         type: string
         default: '[]'
+      compose-profiles:
+        description: 'compose profiles, separated by commas, whose services are selected, built, tested and published like the services without a profile; the jobs check, build and test set them as `COMPOSE_PROFILES`, so `npm run deploy` and every test command see them too; empty for the services without a profile only'
+        type: string
+        default: ''
       free-disk:
         description: remove the preinstalled SDKs and images of the runner before the build; measured 2026-09-26 on the 145GB root, free space went from 87 to 114GB on amd64 and from 108 to 123GB on arm64
         type: boolean
@@ -130,6 +135,9 @@ on:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    # the same profiles in check, build and test, so all three select the same images
+    env:
+      COMPOSE_PROFILES: ${{ inputs.compose-profiles }}
     outputs:
       build: ${{ steps.decide.outputs.build }}
       record: ${{ steps.decide.outputs.record }}
@@ -618,6 +626,8 @@ jobs:
       matrix:
         arch: ${{ fromJSON(inputs.architectures) }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    env:
+      COMPOSE_PROFILES: ${{ inputs.compose-profiles }}
     outputs:
       publish: ${{ steps.select.outputs.publish }}
     steps:
@@ -799,6 +809,8 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     # a test job is meant to take 15 minutes; a hung pull or test ends it after 20
     timeout-minutes: 20
+    env:
+      COMPOSE_PROFILES: ${{ inputs.compose-profiles }}
     steps:
       - *checkout
       - *pre-build

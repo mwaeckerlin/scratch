@@ -13,6 +13,8 @@
 # - a service without `build` (a foreign image) is not published
 # - a service without `image` cannot be pushed and is skipped
 # - a service built in a git submodule is left to the submodule's repository
+# - a service with a compose profile is published only where `compose-profiles`
+#   names its profile
 # - a repository that builds nothing of its own fails the run
 # - a push of the base branch regenerates the version branches from the
 #   pushed commit and builds every branch that moved
@@ -73,7 +75,7 @@ RUN_ID = '4711'
 
 
 def check(name, compose, services, publish, pushed=None, gitmodules=None, version=None, branch='master', rules=None,
-          release=''):
+          release='', profiles=''):
     """Runs the selection step on a compose project and compares the services
     it builds, what it publishes under which tags, and the names compose
     resolves through the override, which are the names `docker compose push`
@@ -90,7 +92,7 @@ def check(name, compose, services, publish, pushed=None, gitmodules=None, versio
         output = os.path.join(d, 'github-output')
         env = {**os.environ, 'GITHUB_OUTPUT': output, 'ARCH': 'amd64', 'RUNNER_TEMP': d,
                'REF_NAME': release or branch, 'RELEASE': release, 'BRANCH_TAGS': json.dumps(rules or []),
-               'BUILD_DATE': '20260926', 'GITHUB_RUN_ID': RUN_ID}
+               'BUILD_DATE': '20260926', 'GITHUB_RUN_ID': RUN_ID, 'COMPOSE_PROFILES': profiles}
         run = subprocess.run([sys.executable, '-c', select], cwd=d, capture_output=True, text=True, env=env)
         if run.returncode:
             got = None
@@ -190,6 +192,23 @@ check('branch_rule_prefixes_its_version', LINE, 'app', [
 ], version='2.1.0', branch='2.x', rules=LINE_RULES)
 
 check('git_tag_without_rule_fails', LINE, None, None, release='v2.0.5', rules=LINE_RULES)
+
+# A service with a compose profile is published only where `compose-profiles`
+# names its profile; the jobs check, build and test set the input as
+# COMPOSE_PROFILES, which the selection and `docker compose push` read.
+PROFILES = '''
+services:
+  plain: {build: ., image: mwaeckerlin/x}
+  harp: {build: ., image: mwaeckerlin/x:harp, profiles: [extra]}
+'''
+check('profile_service_skipped_without_its_profile', PROFILES, 'plain', [
+    {'source': 'mwaeckerlin/x:latest', 'tags': ['mwaeckerlin/x:latest', 'mwaeckerlin/x:20260926']},
+], pushed=['mwaeckerlin/x:latest-amd64'])
+
+check('profile_service_published_with_its_profile', PROFILES, 'harp plain', [
+    {'source': 'mwaeckerlin/x:harp', 'tags': ['mwaeckerlin/x:harp', 'mwaeckerlin/x:harp-20260926']},
+    {'source': 'mwaeckerlin/x:latest', 'tags': ['mwaeckerlin/x:latest', 'mwaeckerlin/x:20260926']},
+], pushed=['mwaeckerlin/x:harp-amd64', 'mwaeckerlin/x:latest-amd64'], profiles='extra')
 
 check('same_image_once', '''
 services:
@@ -770,6 +789,16 @@ check_calls('pre_build_failure_fails_the_step', pre_build_run('false; echo REACH
 check_calls('pre_build_names_no_child_project',
             [word for word in ('nextcloud', 'php') if word in json.dumps(pre_build).lower() + json.dumps(workflow['jobs']['check']['steps'][1]).lower()],
             [])
+
+# The optional input `compose-profiles` reaches every compose call of the jobs
+# check, build and test as COMPOSE_PROFILES, so the three select the same images
+# and `npm run deploy` pushes the services of the named profiles too.
+compose_profiles = workflow[True]['workflow_call']['inputs'].get('compose-profiles', {})
+check_calls('compose_profiles_input_defaults_to_none', (compose_profiles.get('type'), compose_profiles.get('default')),
+            ('string', ''))
+check_calls('compose_profiles_reach_check_build_and_test',
+            {job: (workflow['jobs'][job].get('env') or {}).get('COMPOSE_PROFILES') for job in ('check', 'build', 'test')},
+            {job: '${{ inputs.compose-profiles }}' for job in ('check', 'build', 'test')})
 
 # The optional input `test-jobs` lists test commands for a repository whose
 # tests make one job too long. Absent (`[]`), the job build tests before its

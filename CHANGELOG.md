@@ -1,3 +1,6 @@
+- 2026-12-14 **1.1.30**
+    - The new input `compose-profiles` publishes the services of the named compose profiles too: they are built, pushed under the architecture tag of the run, tested and joined for every architecture like the other images; until now a service with a profile was not selected, and a deploy script that pushed it anyway published one architecture under a plain tag, the last one to push
+
 - 2026-12-13 **1.1.29**
     - A test job of `test-jobs` that hangs, such as a pull that Docker Hub keeps answering with `429 Too Many Requests`, ends after 20 minutes and fails the run, instead of running until the runner stops it
 
