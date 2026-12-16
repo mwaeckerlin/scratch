@@ -917,6 +917,33 @@ check_calls('test_job_fails_where_an_image_is_missing', test_job_pull((1, 'manif
 check_calls('test_job_repeats_a_429_then_fails', test_job_pull((1, 'toomanyrequests: 429 Too Many Requests')),
             (1, ['docker pull --quiet mwaeckerlin/x:nginx-33-arm64'] * 3))
 
+# The optional input `test-evidence` names the files a failed test leaves for
+# its diagnosis. Right after the step `test` of the job build and of the job
+# test, a step uploads them as an artifact, only when a step of the job failed
+# and the input is set; in the job build only where that job runs the test. The
+# name is unique per matrix job and attempt, a path without files fails nothing,
+# files below a directory whose name starts with a dot are included, and the
+# artifact is kept 14 days. The workflow names no project that uses it.
+test_evidence = workflow[True]['workflow_call']['inputs'].get('test-evidence', {})
+check_calls('test_evidence_input_defaults_to_none', (test_evidence.get('type'), test_evidence.get('default')), ('string', ''))
+EVIDENCE = {'name': 'test-evidence-${{ matrix.arch }}-${{ strategy.job-index }}-${{ github.run_attempt }}',
+            'path': '${{ inputs.test-evidence }}', 'if-no-files-found': 'ignore', 'include-hidden-files': True,
+            'retention-days': 14}
+for job, condition in (('build', "failure() && inputs.test-evidence != '' && inputs.test != '' "
+                                 "&& needs.check.outputs.test-jobs == '[]'"),
+                       ('test', "failure() && inputs.test-evidence != ''")):
+    steps = workflow['jobs'][job]['steps']
+    names = [s.get('name') for s in steps]
+    after = steps[names.index('test') + 1] if 'test' in names and names.index('test') + 1 < len(steps) else {}
+    check_calls(f'test_evidence_uploads_after_the_failed_test_in_{job}',
+                (after.get('name'), after.get('if'), after.get('uses'), after.get('with')),
+                ('keep the evidence of the failed test', condition, 'actions/upload-artifact@v7', EVIDENCE))
+check_calls('test_evidence_names_no_child_project',
+            [word for word in ('nextcloud', 'test-results', 'talk') if word in
+             (json.dumps(test_evidence) + json.dumps([s for job in ('build', 'test') for s in workflow['jobs'][job]['steps']
+                                                      if s.get('name') == 'keep the evidence of the failed test'])).lower()],
+            [])
+
 print(f'\n==> Workflow contract results: {passed} passed, {failed} failed')
 sys.exit(1 if failed else 0)
 EOF

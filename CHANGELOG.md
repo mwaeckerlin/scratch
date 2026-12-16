@@ -1,3 +1,6 @@
+- 2026-12-16 **1.1.31**
+    - The new input `test-evidence` keeps the files a failed test leaves for its diagnosis, such as screenshots: the job whose test failed uploads them as an artifact of the run, kept 14 days; until now they were lost with the runner
+
 - 2026-12-14 **1.1.30**
     - The new input `compose-profiles` publishes the services of the named compose profiles too: they are built, pushed under the architecture tag of the run, tested and joined for every architecture like the other images; until now a service with a profile was not selected, and a deploy script that pushed it anyway published one architecture under a plain tag, the last one to push
 

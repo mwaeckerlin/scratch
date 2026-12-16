@@ -47,6 +47,10 @@
 # job succeeded. Without `test-jobs`, `test` runs in the job build as described
 # above.
 #
+# A repository whose failed tests leave files for their diagnosis, such as
+# screenshots, names them in `test-evidence`: a job that runs a test and
+# fails uploads them as an artifact of the run.
+#
 # A push, a manual start and a git tag release always build. A scheduled run,
 # and a run the scheduled run starts on a version branch, first runs the job
 # `check`, which builds only when a source of an image changed since the
@@ -126,6 +130,10 @@ on:
         default: ''
       pre-build:
         description: 'command of the repository (a script path or a shell line, run with `bash -e -c` in the root of the checkout) that runs after the checkout and before the images are selected and built, in the job `check`, in every job `build` and in every job `test`; it may write lines `NAME=value` to the file named by `$GITHUB_ENV`, which every later step of the job reads, so the compose file can take a build argument from the environment (`args: [NAME]`); empty for none'
+        type: string
+        default: ''
+      test-evidence:
+        description: 'path or glob, relative to the root of the checkout, of the files a failed test leaves for its diagnosis, such as screenshots; a job `build` that runs the test, and every job `test`, uploads them as an artifact of the run, kept 14 days, when one of its steps failed; empty for none'
         type: string
         default: ''
     secrets:
@@ -729,6 +737,25 @@ jobs:
           # runner address
           GITHUB_TOKEN: ${{ github.token }}
         run: bash -c "$TEST"
+      # the runner is gone after the job, and with it what a failed test left
+      # for its diagnosis; the artifact keeps the files the caller names in
+      # `test-evidence`. The name is unique per job and attempt, because a
+      # name is taken once per run and a rerun of the failed jobs uploads
+      # again. upload-artifact leaves out a file below a directory whose name
+      # starts with a dot unless include-hidden-files is set, and test results
+      # often lie in such a directory; the caller names the path, so it names
+      # only test output.
+      - name: keep the evidence of the failed test
+        if: failure() && inputs.test-evidence != '' && inputs.test != '' && needs.check.outputs.test-jobs == '[]'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-evidence-${{ matrix.arch }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ inputs.test-evidence }}
+          if-no-files-found: ignore
+          include-hidden-files: true
+          # long enough to read the evidence of a failed run, short enough
+          # that the storage of the repository does not fill up
+          retention-days: 14
       - name: name a test that built an image once more
         if: inputs.test != '' && needs.check.outputs.test-jobs == '[]'
         env:
@@ -857,6 +884,17 @@ jobs:
           # as in the job build
           GITHUB_TOKEN: ${{ github.token }}
         run: bash -c "$TEST"
+      # as in the job build
+      - name: keep the evidence of the failed test
+        if: failure() && inputs.test-evidence != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-evidence-${{ matrix.arch }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ inputs.test-evidence }}
+          if-no-files-found: ignore
+          include-hidden-files: true
+          # as in the job build
+          retention-days: 14
       - name: show the free disk space after the test
         if: always()
         run: df -h /
